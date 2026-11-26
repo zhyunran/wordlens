@@ -17,7 +17,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PublishSingleFile>false</PublishSingleFile>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <Product>WordLens</Product>
     <Description>Windows double-click word lookup popup with IPA, translations and dictionary import</Description>
     <Company>WordLens</Company>

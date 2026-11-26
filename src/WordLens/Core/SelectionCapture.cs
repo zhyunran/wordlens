@@ -51,6 +51,8 @@ namespace WordLens.Core
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         private const string ChromiumPdfViewerHost = "mhjfbmdgcfjbbpaeojofohoefgiehjai";
+        private const string ChromiumRendererWindowClass = "Chrome_RenderWidgetHostHWND";
+        private static readonly int[] ChromiumRetryDelaysMs = { 35, 70, 110, 150 };
 
         public SelectionCapture(AppSettings settings = null)
         {
@@ -132,6 +134,11 @@ namespace WordLens.Core
             string process = NormalizeProcess(res.ProcessName);
             bool isBrowser = BrowserProcesses.Contains(process);
             bool isPdf = DedicatedPdfProcesses.Contains(process);
+            bool renderer = string.Equals(Native.ClassOf(req.Hwnd), ChromiumRendererWindowClass,
+                StringComparison.Ordinal);
+            int maxProbes = renderer ? ChromiumRetryDelaysMs.Length + 1 : 3;
+            int retryBudgetMs = renderer ? 550 : 450;
+            int probes = 0;
             string selection = null;
             bool selectionNear = false;
             bool selectionHasBounds = false;
@@ -139,9 +146,13 @@ namespace WordLens.Core
             bool documentLike = false;
             bool staleSelection = false;
 
-            for (int attempt = 0; attempt < 3; attempt++)
+            bool TargetIsCurrent() => req.IsCurrent?.Invoke() != false &&
+                (!renderer || HasTargetForeground(req.Hwnd));
+
+            for (int attempt = 0; attempt < maxProbes; attempt++)
             {
-                if (req.IsCurrent?.Invoke() == false) return res;
+                if (!TargetIsCurrent()) return res;
+                probes++;
 
                 AutomationElement fromPoint = null;
                 AutomationElement focused = null;
@@ -175,12 +186,18 @@ namespace WordLens.Core
                     break;
                 }
 
-                // Prefer the browser's copy command even when UIA reports a plausible PDF range.
-                // This also avoids repeatedly reading a range from the previous selection.
-                if (selection != null || (isBrowser && isPdf) || !hadPattern || sw.ElapsedMilliseconds > 450)
+                // A Chromium renderer may still be publishing its accessibility tree or
+                // selection. Recheck the same click even if the first probe had no TextPattern.
+                if (selection != null || (isBrowser && isPdf) || (!renderer && !hadPattern) ||
+                    attempt + 1 == maxProbes)
                     break;
-                if (attempt < 2) Thread.Sleep(30);
+
+                int delay = renderer ? ChromiumRetryDelaysMs[attempt] : 30;
+                if (sw.ElapsedMilliseconds + delay > retryBudgetMs) break;
+                Thread.Sleep(delay);
             }
+
+            if (!TargetIsCurrent()) return res;
 
             res.TextSurfaceDetected = hadPattern || documentLike || isPdf;
             string mode = (_settings?.ClipboardFallback ?? "pdf-only").Trim().ToLowerInvariant();
@@ -216,7 +233,7 @@ namespace WordLens.Core
                 " reason=" + (tryClipboard ? "clipboard-no-text" : staleSelection ? "stale-uia" :
                     hadPattern ? "text-pattern-empty" : documentLike || isPdf ? "fallback-not-allowed" : "no-text-surface");
             Log.Info("capture hwnd=" + req.Hwnd + " app=" + res.ProcessName + " method=" + res.Method +
-                     " pdf=" + isPdf + " ms=" + res.ElapsedMs + outcome +
+                     " pdf=" + isPdf + " ms=" + res.ElapsedMs + " uiaProbes=" + probes + outcome +
                      (restored.HasValue ? " clipboardRestored=" + restored + " detail=" +
                          res.Detail.Trim().Replace(Environment.NewLine, " | ") : ""));
             return res;

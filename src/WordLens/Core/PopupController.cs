@@ -44,6 +44,7 @@ namespace WordLens.Core
 
         private IntPtr _sourceRoot;
         private int _generation;
+        private uint _lastMouseDownTime;
         private LookupResult _current;
         private CaptureResult _lastCapture;
         private bool _disposed;
@@ -130,6 +131,11 @@ namespace WordLens.Core
             int y = e.Y;
             IntPtr hwnd = e.Hwnd;
             int gen = Interlocked.Increment(ref _generation);
+            uint clickTime = e.Time;
+            Volatile.Write(ref _lastMouseDownTime, clickTime);
+
+            bool IsCurrentClick() => !_disposed && gen == Volatile.Read(ref _generation) &&
+                clickTime == Volatile.Read(ref _lastMouseDownTime);
 
             Task.Run(async () =>
             {
@@ -137,11 +143,10 @@ namespace WordLens.Core
                 {
                     int delay = Math.Max(0, _settings.LookupDelayMs);
                     if (delay > 0) await Task.Delay(delay).ConfigureAwait(false);
-                    if (gen != Volatile.Read(ref _generation)) return;
+                    if (!IsCurrentClick()) return;
 
-                    CaptureResult cap = await _capture.CaptureAsync(hwnd, x, y,
-                        () => !_disposed && gen == Volatile.Read(ref _generation)).ConfigureAwait(false);
-                    if (gen != Volatile.Read(ref _generation)) return;
+                    CaptureResult cap = await _capture.CaptureAsync(hwnd, x, y, IsCurrentClick).ConfigureAwait(false);
+                    if (!IsCurrentClick()) return;
 
                     if (cap == null || !cap.HasText)
                     {
@@ -157,8 +162,11 @@ namespace WordLens.Core
                     }
 
                     LookupResult result = _lookup.Lookup(text, cap.ProcessName);
-                    if (gen != Volatile.Read(ref _generation)) return;
-                    await _dispatcher.InvokeAsync(() => Present(result, cap, x, y, gen));
+                    if (!IsCurrentClick()) return;
+                    await _dispatcher.InvokeAsync(() =>
+                    {
+                        if (IsCurrentClick()) Present(result, cap, x, y, gen);
+                    });
                 }
                 catch (Exception ex)
                 {
@@ -204,6 +212,9 @@ namespace WordLens.Core
 
         private void OnMouseDown(object sender, MouseHookEventArgs e)
         {
+            // The hook raises DoubleClick before MouseDown for the second press.
+            // Later presses invalidate an outstanding selection read, even if they are single clicks.
+            Volatile.Write(ref _lastMouseDownTime, e.Time);
             if (_window.IsShown && _settings.CloseOnOutsideClick &&
                 Native.PidOf(e.Hwnd) != Environment.ProcessId)
                 _dispatcher.BeginInvoke(new Action(HidePopup));
