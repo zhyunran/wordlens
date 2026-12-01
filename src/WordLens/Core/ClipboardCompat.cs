@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace WordLens.Core
@@ -7,11 +9,8 @@ namespace WordLens.Core
     /// <summary>
     /// Minimal, OLE-free clipboard access used for the Ctrl+C fallback.
     ///
-    /// WPF's Clipboard.SetDataObject() calls ole32!OleFlushClipboard(), which can
-    /// access-violate while serialising Word OLE proxies. Here we only ever read
-    /// or write CF_UNICODETEXT through the plain Win32 clipboard API, so OLE is
-    /// never involved. Non-text clipboard formats are intentionally not restored
-    /// (the previous implementation's all-format snapshot was the crash source).
+    /// Snapshots are limited to known memory-backed text formats. Save and
+    /// restore their bytes directly without serializing them through OLE.
     /// </summary>
     internal static class ClipboardCompat
     {
@@ -20,7 +19,18 @@ namespace WordLens.Core
         private const uint CF_UNICODETEXT = 13;
         private const uint CF_LOCALE = 16;
         private const uint GMEM_MOVEABLE = 0x0002;
+        private const uint GMEM_ZEROINIT = 0x0040;
         private const int MaxTextChars = 4 * 1024 * 1024;
+        private const int MaxSnapshotBytes = 16 * 1024 * 1024;
+        private static readonly IntPtr MessageOnlyParent = new IntPtr(-3);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateWindowEx(uint exStyle, string className, string windowName,
+            uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu,
+            IntPtr instance, IntPtr parameter);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyWindow(IntPtr hwnd);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool OpenClipboard(IntPtr hWndNewOwner);
@@ -43,6 +53,9 @@ namespace WordLens.Core
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint EnumClipboardFormats(uint format);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int GetClipboardFormatName(uint format, StringBuilder name, int capacity);
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool IsClipboardFormatAvailable(uint format);
 
@@ -58,15 +71,11 @@ namespace WordLens.Core
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GlobalFree(IntPtr hMem);
 
-        /// <summary>
-        /// Reads whether the clipboard has content and its Unicode text, without
-        /// materialising any OLE/COM format. Returns false if the clipboard stays
-        /// busy, or if the text is unreasonably large.
-        /// </summary>
-        public static bool TrySnapshot(out bool hadContent, out string text, out uint sequence)
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern UIntPtr GlobalSize(IntPtr hMem);
+
+        public static PreparedWrite CaptureSnapshot(out uint sequence)
         {
-            hadContent = false;
-            text = null;
             sequence = 0;
             for (int attempt = 0; attempt < 5; attempt++)
             {
@@ -75,28 +84,70 @@ namespace WordLens.Core
                     Thread.Sleep(20);
                     continue;
                 }
+                List<(uint Format, byte[] Data)> formats;
                 try
                 {
-                    // The fallback can restore text only. Leave HTML, images, files and other
-                    // clipboard formats alone even when they also have a plain-text version.
-                    for (uint format = EnumClipboardFormats(0); format != 0; format = EnumClipboardFormats(format))
-                    {
-                        hadContent = true;
-                        if (format != CF_TEXT && format != CF_OEMTEXT &&
-                            format != CF_UNICODETEXT && format != CF_LOCALE)
-                            return false;
-                    }
-                    if (IsClipboardFormatAvailable(CF_UNICODETEXT) && !TryReadOpenClipboard(out text))
-                        return false;
+                    formats = ReadSnapshotFormats();
                     sequence = Native.GetClipboardSequenceNumber();
-                    return sequence != 0;
                 }
                 finally
                 {
                     CloseClipboard();
                 }
+                return formats == null || sequence == 0 ? null : PrepareWrite(formats);
             }
-            return false;
+            return null;
+        }
+
+        private static List<(uint Format, byte[] Data)> ReadSnapshotFormats()
+        {
+            var ids = new List<uint>();
+            for (uint format = EnumClipboardFormats(0); format != 0; format = EnumClipboardFormats(format))
+            {
+                if (!IsSupportedSnapshotFormat(format)) return null;
+                ids.Add(format);
+            }
+
+            if (Marshal.GetLastWin32Error() != 0 ||
+                (ids.Count != 0 && !IsClipboardFormatAvailable(CF_UNICODETEXT)))
+                return null;
+
+            var formats = new List<(uint Format, byte[] Data)>(ids.Count);
+            int remaining = MaxSnapshotBytes;
+            foreach (uint format in ids)
+            {
+                IntPtr handle = GetClipboardData(format);
+                if (handle == IntPtr.Zero) return null;
+                ulong size = GlobalSize(handle).ToUInt64();
+                if (size == 0 || size > (ulong)remaining) return null;
+
+                IntPtr pointer = GlobalLock(handle);
+                if (pointer == IntPtr.Zero) return null;
+                try
+                {
+                    var data = new byte[(int)size];
+                    Marshal.Copy(pointer, data, 0, data.Length);
+                    formats.Add((format, data));
+                    remaining -= data.Length;
+                }
+                finally
+                {
+                    GlobalUnlock(handle);
+                }
+            }
+            return formats;
+        }
+
+        private static bool IsSupportedSnapshotFormat(uint format)
+        {
+            if (format == CF_TEXT || format == CF_OEMTEXT || format == CF_UNICODETEXT ||
+                format == CF_LOCALE)
+                return true;
+            if (format < 0xC000) return false;
+
+            var name = new StringBuilder(128);
+            if (GetClipboardFormatName(format, name, name.Capacity) == 0) return false;
+            return name.ToString() is "HTML Format" or "Rich Text Format" or "Chromium internal source URL";
         }
 
         /// <summary>Reads the viewer's copy and its sequence while the clipboard is open.</summary>
@@ -134,13 +185,17 @@ namespace WordLens.Core
             text = null;
             IntPtr handle = GetClipboardData(CF_UNICODETEXT);
             if (handle == IntPtr.Zero) return false;
+            ulong size = GlobalSize(handle).ToUInt64();
+            if (size < 2 || size > (MaxTextChars + 1UL) * sizeof(char)) return false;
+
             IntPtr pointer = GlobalLock(handle);
             if (pointer == IntPtr.Zero) return false;
             try
             {
-                string value = Marshal.PtrToStringUni(pointer);
-                if (value == null || value.Length > MaxTextChars) return false;
-                text = value;
+                string value = Marshal.PtrToStringUni(pointer, (int)(size / sizeof(char)));
+                int terminator = value.IndexOf('\0');
+                if (terminator < 0) return false;
+                text = value.Substring(0, terminator);
                 return true;
             }
             finally
@@ -149,71 +204,111 @@ namespace WordLens.Core
             }
         }
 
-        /// <summary>Replaces the clipboard with the given text, without touching OLE at all.</summary>
-        public static bool TrySetText(string text, uint? expectedSequence = null)
+        public static bool TrySetText(string text)
         {
             if (text == null) return false;
-            for (int attempt = 0; attempt < 5; attempt++)
+            using var write = PrepareWrite(new[] { (CF_UNICODETEXT, Encoding.Unicode.GetBytes(text + "\0")) });
+            return write?.Write(null, 5) == true;
+        }
+
+        private static PreparedWrite PrepareWrite(IReadOnlyList<(uint Format, byte[] Data)> data)
+        {
+            var buffers = new List<(uint Format, IntPtr Memory)>(data.Count);
+            IntPtr window = CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, MessageOnlyParent,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (window == IntPtr.Zero) return null;
+
+            try
             {
-                if (!OpenClipboard(IntPtr.Zero))
+                foreach (var item in data)
                 {
-                    Thread.Sleep(20);
-                    continue;
-                }
-                IntPtr hMem = IntPtr.Zero;
-                try
-                {
-                    int bytes = (text.Length + 1) * 2;
-                    hMem = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)bytes);
-                    if (hMem == IntPtr.Zero) return false;
-                    IntPtr p = GlobalLock(hMem);
-                    if (p == IntPtr.Zero) return false;
+                    IntPtr memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)item.Data.Length);
+                    if (memory == IntPtr.Zero) return null;
+                    buffers.Add((item.Format, memory));
+                    IntPtr pointer = GlobalLock(memory);
+                    if (pointer == IntPtr.Zero) return null;
                     try
                     {
-                        Marshal.Copy(text.ToCharArray(), 0, p, text.Length);
-                        Marshal.WriteInt16(p, text.Length * 2, 0);
+                        Marshal.Copy(item.Data, 0, pointer, item.Data.Length);
                     }
                     finally
                     {
-                        GlobalUnlock(hMem);
+                        GlobalUnlock(memory);
                     }
-                    if (expectedSequence.HasValue && Native.GetClipboardSequenceNumber() != expectedSequence.Value)
-                        return false;
-                    if (!EmptyClipboard()) return false;
-                    if (SetClipboardData(CF_UNICODETEXT, hMem) == IntPtr.Zero) return false;
-                    hMem = IntPtr.Zero; // ownership transferred to the clipboard
-                    return true;
                 }
-                finally
-                {
-                    if (hMem != IntPtr.Zero) GlobalFree(hMem);
-                    CloseClipboard();
-                }
+                var write = new PreparedWrite(window, buffers);
+                window = IntPtr.Zero;
+                return write;
             }
-            return false;
+            finally
+            {
+                if (window != IntPtr.Zero) FreeWriteResources(window, buffers);
+            }
         }
 
-        /// <summary>Empties the clipboard (used when the original state had no content).</summary>
-        public static bool TryClear(uint expectedSequence)
+        private static void FreeWriteResources(IntPtr window, List<(uint Format, IntPtr Memory)> buffers)
         {
-            for (int attempt = 0; attempt < 5; attempt++)
+            foreach (var item in buffers)
+                if (item.Memory != IntPtr.Zero) GlobalFree(item.Memory);
+            DestroyWindow(window);
+        }
+
+        internal sealed class PreparedWrite : IDisposable
+        {
+            private IntPtr _window;
+            private readonly List<(uint Format, IntPtr Memory)> _buffers;
+            private bool _used;
+
+            public PreparedWrite(IntPtr window, List<(uint Format, IntPtr Memory)> buffers)
             {
-                if (!OpenClipboard(IntPtr.Zero))
-                {
-                    Thread.Sleep(20);
-                    continue;
-                }
-                try
-                {
-                    if (Native.GetClipboardSequenceNumber() != expectedSequence) return false;
-                    if (EmptyClipboard()) return true;
-                }
-                finally
-                {
-                    CloseClipboard();
-                }
+                _window = window;
+                _buffers = buffers;
             }
-            return false;
+
+            public bool Write(uint? expectedSequence, int attempts)
+            {
+                if (_window == IntPtr.Zero || _used) return false;
+                for (int attempt = 0; attempt < attempts; attempt++)
+                {
+                    if (expectedSequence.HasValue && Native.GetClipboardSequenceNumber() != expectedSequence.Value)
+                        return false;
+                    if (!OpenClipboard(_window))
+                    {
+                        Thread.Sleep(20);
+                        continue;
+                    }
+                    try
+                    {
+                        if (expectedSequence.HasValue && Native.GetClipboardSequenceNumber() != expectedSequence.Value)
+                            return false;
+                        if (!EmptyClipboard()) return false;
+
+                        _used = true;
+                        bool complete = true;
+                        for (int i = 0; i < _buffers.Count; i++)
+                        {
+                            var item = _buffers[i];
+                            if (SetClipboardData(item.Format, item.Memory) == IntPtr.Zero)
+                                complete = false;
+                            else
+                                _buffers[i] = (item.Format, IntPtr.Zero); // Windows now owns it.
+                        }
+                        return complete;
+                    }
+                    finally
+                    {
+                        CloseClipboard();
+                    }
+                }
+                return false;
+            }
+
+            public void Dispose()
+            {
+                if (_window == IntPtr.Zero) return;
+                FreeWriteResources(_window, _buffers);
+                _window = IntPtr.Zero;
+            }
         }
     }
 }

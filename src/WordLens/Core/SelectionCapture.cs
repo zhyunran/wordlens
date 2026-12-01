@@ -297,7 +297,7 @@ namespace WordLens.Core
             return proc;
         }
 
-        /// <summary>Copies the viewer's selection and restores the previous plain-text clipboard.</summary>
+        /// <summary>Copies the viewer's selection and restores the previous clipboard text formats.</summary>
         private static string ClipboardFallback(Request req, StringBuilder log, out bool restored)
         {
             restored = false;
@@ -309,10 +309,10 @@ namespace WordLens.Core
                     return null;
                 }
 
-                ClipboardSnapshot snapshot = ClipboardSnapshot.Take();
-                if (!snapshot.Captured || (snapshot.HadContent && !snapshot.HasText))
+                using ClipboardSnapshot snapshot = ClipboardSnapshot.Take();
+                if (!snapshot.Captured)
                 {
-                    log.AppendLine("clipboard has no restorable text snapshot; skipped copy");
+                    log.AppendLine("clipboard snapshot has unsupported formats or could not be read; skipped copy");
                     return null;
                 }
 
