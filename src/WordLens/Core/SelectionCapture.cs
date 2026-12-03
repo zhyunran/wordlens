@@ -55,6 +55,7 @@ namespace WordLens.Core
         private const string ChromiumRendererWindowClass = "Chrome_RenderWidgetHostHWND";
         private static readonly int[] ChromiumRetryDelaysMs = { 35, 70, 110, 150 };
         private const int ColdRendererBudgetMs = 2100;
+        private const int MaxRangeChars = 4096;
         private static readonly bool TraceCapture = Environment.GetEnvironmentVariable("WORDLENS_TRACE_CAPTURE") == "1";
 
         private static void Trace(string stage)
@@ -475,7 +476,13 @@ namespace WordLens.Core
                         foreach (TextPatternRange range in ranges)
                         {
                             Trace("GetText");
-                            sb.Append(range.GetText(-1));
+                            string part = range.GetText(MaxRangeChars - sb.Length);
+                            sb.Append(part);
+                            if (sb.Length >= MaxRangeChars)
+                            {
+                                log.AppendLine("UIA range exceeds the word lookup limit");
+                                return;
+                            }
                             if (rects == null)
                             {
                                 Trace("GetBoundingRectangles");
