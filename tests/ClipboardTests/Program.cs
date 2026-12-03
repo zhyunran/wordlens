@@ -24,8 +24,19 @@ internal static class Program
     private static string stationName = "";
     private static bool isolated;
 
-    [STAThread]
     private static int Main(string[] args)
+    {
+        // A main STA may already own COM's hidden message window. Windows only lets
+        // a thread with no existing windows or hooks attach to a different desktop.
+        int result = 2;
+        var worker = new Thread(() => result = Run(args));
+        worker.SetApartmentState(ApartmentState.MTA);
+        worker.Start();
+        worker.Join();
+        return result;
+    }
+
+    private static int Run(string[] args)
     {
         try
         {

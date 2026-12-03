@@ -76,6 +76,7 @@ try
         verifyDuration: ms => ms >= 600 && ms < 1500);
 #if !BEFORE_FIX
     TestPreparation();
+    TestWarmMiss();
 #endif
     Test("Chromium foreground change cancels retry even with a new readable selection", null,
         null, "none", 0, process: "ChatGPT", title: ChatTitle, className: ChromiumRenderer,
@@ -197,6 +198,23 @@ void TestPreparation()
     Console.WriteLine((pass ? "[PASS] " : "[FAIL] ") +
         "First physical press prepares the provider without reading a selection; double-click reads it once" +
         " primed=" + primed + " selectionReads=" + TextPattern.Reads);
+}
+
+void TestWarmMiss()
+{
+    Native.Reset("desktopreader", ChatTitle, ChromiumRenderer);
+    AutomationElement.Reset(TextSurface("telescope"));
+    using var capture = new SelectionCapture(new AppSettings());
+    CaptureResult first = capture.CaptureAsync(new IntPtr(1), 40, 40).GetAwaiter().GetResult();
+    AutomationElement.Reset(TextSurface(null));
+    var elapsed = Stopwatch.StartNew();
+    CaptureResult next = capture.CaptureAsync(new IntPtr(1), 40, 40).GetAwaiter().GetResult();
+    bool pass = first.Text == "telescope" && !next.HasText && Native.CopyRequests == 0 &&
+        AutomationElement.ProbeCount <= 5 && elapsed.ElapsedMilliseconds < 950;
+    if (!pass) failures++;
+    Console.WriteLine((pass ? "[PASS] " : "[FAIL] ") +
+        "A later empty double-click in a previously successful renderer uses the short deadline" +
+        " probes=" + AutomationElement.ProbeCount + " ms=" + elapsed.ElapsedMilliseconds);
 }
 #endif
 
@@ -355,6 +373,7 @@ namespace System.Windows.Automation
             return PointLookup == null ? _pointElement : PointLookup(ProbeCount);
         }
         public static AutomationElement FocusedElement => null;
+        public static AutomationElement RootElement => new();
         public AutomationElement Current => this;
         public AutomationElement Parent;
         public string ClassName = "";

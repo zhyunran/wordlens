@@ -151,8 +151,12 @@ namespace WordLens.Core
                 {
                     int delay = Math.Max(0, _settings.LookupDelayMs);
                     if (delay > 0) await Task.Delay(delay).ConfigureAwait(false);
-                    if (!IsCurrentClick()) return;
-
+                    if (!IsCurrentClick())
+                    {
+                        if (gen == 1) Log.Info("First lookup superseded before capture");
+                        return;
+                    }
+                    if (gen == 1) Log.Info("First lookup requesting selection");
                     CaptureResult cap = await _capture.CaptureAsync(hwnd, x, y, IsCurrentClick).ConfigureAwait(false);
                     if (!IsCurrentClick()) return;
 

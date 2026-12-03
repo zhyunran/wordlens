@@ -75,12 +75,20 @@ namespace WordLens.Core
             catch { }
 
             _thread = new Thread(Loop) { IsBackground = true, Name = "WordLens.Capture" };
-            _thread.SetApartmentState(ApartmentState.STA);
+            _thread.SetApartmentState(ApartmentState.MTA);
             _thread.Start();
         }
 
         private void Loop()
         {
+            // Initialize the desktop UIA client while the tray starts. This only
+            // requests the desktop provider, not the focused control or its text.
+            try
+            {
+                _ = AutomationElement.RootElement;
+                Log.Info("Accessibility client ready");
+            }
+            catch (Exception ex) { Log.Warn("Could not initialize accessibility: " + ex.GetType().Name); }
             foreach (Request req in _queue.GetConsumingEnumerable())
             {
                 if (req.Tcs == null)
@@ -91,8 +99,12 @@ namespace WordLens.Core
                     {
                         if (HasTargetForeground(req.Hwnd) &&
                             Native.WindowFromPoint(new Native.POINT { X = req.X, Y = req.Y }) == req.Hwnd)
+                        {
+                            var startup = Stopwatch.StartNew();
                             AutomationElement.FromPoint(new Point(req.X, req.Y))
                                 ?.TryGetCurrentPattern(TextPattern.Pattern, out _);
+                            Log.Info("Prepared renderer accessibility in " + startup.ElapsedMilliseconds + " ms");
+                        }
                     }
                     catch (Exception ex) { Log.Warn("Could not prepare accessibility provider: " + ex.GetType().Name); }
                     continue;
