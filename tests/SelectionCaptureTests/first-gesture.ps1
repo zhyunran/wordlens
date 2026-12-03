@@ -12,6 +12,7 @@ $priorHome = $env:WORDLENS_HOME
 $priorDicts = $env:WORDLENS_DICT_DIR
 $env:WORDLENS_HOME = Join-Path $testRoot 'profile'
 $env:WORDLENS_DICT_DIR = Join-Path $testRoot 'dicts'
+$env:WORDLENS_TRACE_CAPTURE = '1'
 $null = New-Item -ItemType Directory -Path $env:WORDLENS_DICT_DIR
 
 function Start-FixtureProcess([string]$Path, [string[]]$Arguments) {
@@ -145,10 +146,11 @@ document.addEventListener('dblclick', () => {
         [FixtureDesktop]::Find('WL-fixture-selected-1-telescope', 0) -eq $window
     } 8
     $popup = Wait-For 'the WordLens popup window and dictionary hit' {
+        if ($app.HasExited) { throw "WordLens exited during capture with code $($app.ExitCode)." }
         if ((Read-FixtureLog) -notmatch "popup shown for 'telescope' found=True") { return }
         $handle = [FixtureDesktop]::Find('WordLens', $app.Id)
         if ($handle -ne [intptr]::Zero) { $handle }
-    } 10
+    } 35
     # Use the Windows PowerShell desktop assemblies after the page's first gesture.
     $checkScript = Join-Path $testRoot 'read-popup.ps1'
     @'

@@ -55,6 +55,12 @@ namespace WordLens.Core
         private const string ChromiumRendererWindowClass = "Chrome_RenderWidgetHostHWND";
         private static readonly int[] ChromiumRetryDelaysMs = { 35, 70, 110, 150 };
         private const int ColdRendererBudgetMs = 2100;
+        private static readonly bool TraceCapture = Environment.GetEnvironmentVariable("WORDLENS_TRACE_CAPTURE") == "1";
+
+        private static void Trace(string stage)
+        {
+            if (TraceCapture) Log.Info("Selection probe: " + stage);
+        }
 
         public SelectionCapture(AppSettings settings = null)
         {
@@ -152,6 +158,7 @@ namespace WordLens.Core
         private CaptureResult CaptureCore(Request req)
         {
             Stopwatch sw = Stopwatch.StartNew();
+            Trace("started");
 
             IntPtr root = Native.GetAncestor(req.Hwnd, 2);
             string title = Native.TitleOf(root != IntPtr.Zero ? root : req.Hwnd);
@@ -192,15 +199,19 @@ namespace WordLens.Core
 
                 AutomationElement fromPoint = null;
                 AutomationElement focused = null;
+                Trace("point element");
                 try { fromPoint = AutomationElement.FromPoint(new Point(req.X, req.Y)); }
                 catch (Exception ex) { log.AppendLine("FromPoint: " + ex.Message); }
+                Trace("focused element");
                 try { focused = AutomationElement.FocusedElement; }
                 catch (Exception ex) { log.AppendLine("Focused: " + ex.Message); }
 
+                Trace("document type");
                 documentLike |= fromPoint != null && IsDocumentLike(fromPoint);
                 if (isBrowser && !isPdf)
                     isPdf = IsBrowserPdfContent(fromPoint, title);
 
+                Trace("selection ranges");
                 foreach (AutomationElement el in new[] { fromPoint, focused })
                 {
                     if (el == null) continue;
@@ -457,14 +468,17 @@ namespace WordLens.Core
                     {
                         hadPattern = true;
                         var tp = (TextPattern)patternObj;
+                        Trace("GetSelection");
                         TextPatternRange[] ranges = tp.GetSelection();
                         var sb = new StringBuilder();
                         System.Windows.Rect[] rects = null;
                         foreach (TextPatternRange range in ranges)
                         {
+                            Trace("GetText");
                             sb.Append(range.GetText(-1));
                             if (rects == null)
                             {
+                                Trace("GetBoundingRectangles");
                                 try { rects = range.GetBoundingRectangles(); }
                                 catch { }
                             }
