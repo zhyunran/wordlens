@@ -7,9 +7,8 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Automation.Text;
+using Interop.UIAutomationClient;
+using static Interop.UIAutomationClient.UIA_ControlTypeIds;
 
 namespace WordLens.Core
 {
@@ -37,6 +36,9 @@ namespace WordLens.Core
         private readonly bool _clipboardSafeMode;
         private volatile bool _disposed;
         private IntPtr _readyRenderer;
+        // Only the MTA capture worker accesses this client and its provider objects.
+        private IUIAutomation _automation;
+        private IUIAutomation Automation => _automation ??= (IUIAutomation)new CUIAutomation8();
 
         private static readonly HashSet<string> BrowserProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -92,7 +94,7 @@ namespace WordLens.Core
             // requests the desktop provider, not the focused control or its text.
             try
             {
-                _ = AutomationElement.RootElement;
+                _ = Automation.GetRootElement();
                 Log.Info("Accessibility client ready");
             }
             catch (Exception ex) { Log.Warn("Could not initialize accessibility: " + ex.GetType().Name); }
@@ -108,8 +110,8 @@ namespace WordLens.Core
                             Native.WindowFromPoint(new Native.POINT { X = req.X, Y = req.Y }) == req.Hwnd)
                         {
                             var startup = Stopwatch.StartNew();
-                            AutomationElement.FromPoint(new Point(req.X, req.Y))
-                                ?.TryGetCurrentPattern(TextPattern.Pattern, out _);
+                            Automation.ElementFromPoint(new tagPOINT { x = req.X, y = req.Y })
+                                ?.GetCurrentPattern(UIA_PatternIds.UIA_TextPatternId);
                             Log.Info("Prepared renderer accessibility in " + startup.ElapsedMilliseconds + " ms");
                         }
                     }
@@ -198,14 +200,10 @@ namespace WordLens.Core
                 if (!TargetIsCurrent()) return res;
                 probes++;
 
-                AutomationElement fromPoint = null;
-                AutomationElement focused = null;
+                IUIAutomationElement fromPoint = null;
                 Trace("point element");
-                try { fromPoint = AutomationElement.FromPoint(new Point(req.X, req.Y)); }
+                try { fromPoint = Automation.ElementFromPoint(new tagPOINT { x = req.X, y = req.Y }); }
                 catch (Exception ex) { log.AppendLine("FromPoint: " + ex.Message); }
-                Trace("focused element");
-                try { focused = AutomationElement.FocusedElement; }
-                catch (Exception ex) { log.AppendLine("Focused: " + ex.Message); }
 
                 Trace("document type");
                 documentLike |= fromPoint != null && IsDocumentLike(fromPoint);
@@ -213,8 +211,14 @@ namespace WordLens.Core
                     isPdf = IsBrowserPdfContent(fromPoint, title);
 
                 Trace("selection ranges");
-                foreach (AutomationElement el in new[] { fromPoint, focused })
+                for (int source = 0; source < 2; source++)
                 {
+                    IUIAutomationElement el = fromPoint;
+                    if (source == 1)
+                    {
+                        try { el = Automation.GetFocusedElement(); }
+                        catch (Exception ex) { log.AppendLine("Focused: " + ex.Message); break; }
+                    }
                     if (el == null) continue;
                     TryGetSelection(el, req.X, req.Y, out string text, out bool near,
                         out bool rectsKnown, out bool elementHadPattern, log);
@@ -289,7 +293,7 @@ namespace WordLens.Core
             return res;
         }
 
-        private static bool IsBrowserPdfContent(AutomationElement element, string title)
+        private bool IsBrowserPdfContent(IUIAutomationElement element, string title)
         {
             // Browser PDF engines can expose a nested document inside a tab whose title and URL
             // contain no PDF filename. Check the document under the pointer, not the focused tab.
@@ -297,14 +301,14 @@ namespace WordLens.Core
             {
                 try
                 {
-                    ControlType type = element.Current.ControlType;
-                    if (type == ControlType.ToolBar || type == ControlType.Edit ||
-                        type == ControlType.TabItem || type == ControlType.MenuItem)
+                    int type = element.CurrentControlType;
+                    if (type == UIA_ToolBarControlTypeId || type == UIA_EditControlTypeId ||
+                        type == UIA_TabItemControlTypeId || type == UIA_MenuItemControlTypeId)
                         return false;
 
-                    if (type == ControlType.Document)
+                    if (type == UIA_DocumentControlTypeId)
                     {
-                        string value = element.GetCurrentPropertyValue(ValuePattern.ValueProperty, true) as string;
+                        string value = element.GetCurrentPropertyValueEx(UIA_PropertyIds.UIA_ValueValuePropertyId, 1) as string;
                         if (Uri.TryCreate(value, UriKind.Absolute, out Uri uri))
                         {
                             if (uri.Scheme == "chrome-extension" && uri.Host == ChromiumPdfViewerHost)
@@ -313,27 +317,26 @@ namespace WordLens.Core
                                 return uri.AbsolutePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
                         }
 
-                        if (string.Equals(element.Current.Name, "PDF Document", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(element.CurrentName, "PDF Document", StringComparison.OrdinalIgnoreCase))
                             return true;
                     }
                 }
                 catch { break; }
 
-                try { element = TreeWalker.ControlViewWalker.GetParent(element); }
+                try { element = Automation.ControlViewWalker.GetParentElement(element); }
                 catch { break; }
             }
 
             return PdfFileTitle.IsMatch(title ?? "");
         }
 
-        private static bool IsDocumentLike(AutomationElement el)
+        private static bool IsDocumentLike(IUIAutomationElement el)
         {
             try
             {
-                if (el.Current.ControlType == ControlType.Document) return true;
-                if ((el.Current.Name ?? "").IndexOf("PDF", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-                if (el.Current.ClassName != null &&
-                    el.Current.ClassName.IndexOf("PDF", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                if (el.CurrentControlType == UIA_DocumentControlTypeId) return true;
+                if ((el.CurrentName ?? "").Contains("PDF", StringComparison.OrdinalIgnoreCase)) return true;
+                if ((el.CurrentClassName ?? "").Contains("PDF", StringComparison.OrdinalIgnoreCase)) return true;
             }
             catch { }
             return false;
@@ -453,28 +456,29 @@ namespace WordLens.Core
                 (foreground == hwnd || foreground == Native.GetAncestor(hwnd, 2));
         }
 
-        private static void TryGetSelection(AutomationElement start, int x, int y, out string text,
+        private void TryGetSelection(IUIAutomationElement start, int x, int y, out string text,
             out bool near, out bool rectsKnown, out bool hadPattern, StringBuilder log)
         {
             text = null;
             near = true;
             hadPattern = false;
             rectsKnown = false;
-            AutomationElement cur = start;
+            IUIAutomationElement cur = start;
             for (int depth = 0; depth < 10 && cur != null; depth++)
             {
                 try
                 {
-                    if (cur.TryGetCurrentPattern(TextPattern.Pattern, out object patternObj))
+                    if (cur.GetCurrentPattern(UIA_PatternIds.UIA_TextPatternId) is IUIAutomationTextPattern tp)
                     {
                         hadPattern = true;
-                        var tp = (TextPattern)patternObj;
                         Trace("GetSelection");
-                        TextPatternRange[] ranges = tp.GetSelection();
+                        var ranges = tp.GetSelection();
                         var sb = new StringBuilder();
-                        System.Windows.Rect[] rects = null;
-                        foreach (TextPatternRange range in ranges)
+                        int count = ranges?.Length ?? 0;
+                        for (int i = 0; i < count; i++)
                         {
+                            var range = ranges.GetElement(i);
+                            if (range == null) continue;
                             Trace("GetText");
                             string part = range.GetText(MaxRangeChars - sb.Length);
                             sb.Append(part);
@@ -483,30 +487,31 @@ namespace WordLens.Core
                                 log.AppendLine("UIA range exceeds the word lookup limit");
                                 return;
                             }
-                            if (rects == null)
+                            if (!string.IsNullOrWhiteSpace(part))
                             {
                                 Trace("GetBoundingRectangles");
-                                try { rects = range.GetBoundingRectangles(); }
+                                try
+                                {
+                                    double[] bounds = range.GetBoundingRectangles();
+                                    for (int b = 0; bounds != null && b + 3 < bounds.Length; b += 4)
+                                    {
+                                        if (bounds[b + 2] <= 0 || bounds[b + 3] <= 0) continue;
+                                        if (!rectsKnown) near = false;
+                                        rectsKnown = true;
+                                        var rect = new System.Windows.Rect(bounds[b], bounds[b + 1], bounds[b + 2], bounds[b + 3]);
+                                        near |= Distance(rect, x, y) <= 16;
+                                    }
+                                }
                                 catch { }
                             }
                         }
                         string t = sb.ToString();
                         if (!string.IsNullOrWhiteSpace(t))
                         {
-                            if (rects != null && rects.Length > 0)
-                            {
-                                rectsKnown = true;
-                                bool contains = false;
-                                foreach (System.Windows.Rect r in rects)
-                                {
-                                    if (r.Contains(x, y) || Distance(r, x, y) <= 16) { contains = true; break; }
-                                }
-                                near = contains;
-                            }
                             text = t;
                             return;
                         }
-                        log.AppendLine("TextPattern found but selection empty at " + SafeControlType(cur));
+                        log.AppendLine("TextPattern found but selection empty");
                         break;
                     }
                 }
@@ -514,14 +519,9 @@ namespace WordLens.Core
                 {
                     log.AppendLine("TextPattern error: " + ex.Message);
                 }
-                try { cur = TreeWalker.ControlViewWalker.GetParent(cur); }
+                try { cur = Automation.ControlViewWalker.GetParentElement(cur); }
                 catch { break; }
             }
-        }
-
-        private static string SafeControlType(AutomationElement el)
-        {
-            try { return el.Current.ControlType.ProgrammaticName; } catch { return "?"; }
         }
 
         private static double Distance(System.Windows.Rect r, int x, int y)

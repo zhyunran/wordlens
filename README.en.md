@@ -19,7 +19,7 @@ To upgrade, run `WordLens-1.0.4-Setup.exe`. Setup closes the running instance an
 | [Import/](src/WordLens/Import) | StarDict, tabular, JSON, and WordLens dictionary importers |
 | [installer/](installer) | WinForms installer bootstrapper and embedded application payload |
 
-The first mouse press in a Chromium window starts preparing the accessibility tree before the second press. If the text selection is still unavailable, WordLens retries the same lookup while the gesture and its target window are current. Ordinary text controls continue to use the existing UI Automation path.
+The capture worker uses the native Windows UI Automation COM client. The first mouse press in a Chromium window starts preparing its accessibility tree before the second press. If the selected range is still unavailable, WordLens retries the same lookup while the gesture and its target window are current. Ordinary text controls also supply their selected ranges through UI Automation.
 
 For browser PDF surfaces, WordLens can verify an incomplete or stale UI Automation range with the viewer's copied text. Before sending the copy shortcut, it checks the foreground window and snapshots supported clipboard formats, including plain text, HTML, and RTF. It skips simulated copying when it encounters a format it cannot restore safely. It checks the clipboard sequence before attempting restoration to protect newer clipboard contents.
 

@@ -39,6 +39,10 @@ IPA stress placement).
 
 Self-contained publish output includes the .NET runtime and WPF.
 
+## Interop.UIAutomationClient
+
+WordLens uses version 10.19041.0 of the .NET bindings for the Windows UI Automation COM interfaces. Copyright (c) 2019 Roman. The MIT license text is included in LICENSES.txt. [UIAutomation-Interop](https://github.com/FlaUI/UIAutomation-Interop)
+
 ## StarDict parser
 
 Implemented for WordLens (`src/WordLens/Import/StarDict.cs`), no third-party

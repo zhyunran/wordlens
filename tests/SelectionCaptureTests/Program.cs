@@ -3,8 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Automation.Text;
+using Interop.UIAutomationClient;
+using System.Linq;
 using WordLens.Core;
 
 int failures = 0;
@@ -17,12 +17,12 @@ try
 {
     Test("Cold Chromium renderer publishes its TextPattern during the first click", null,
         "telescope", "uia", 0, process: "ChatGPT", title: ChatTitle, className: ChromiumRenderer,
-        arrange: () => AutomationElement.PointLookup = probe =>
+        arrange: () => IUIAutomationElement.PointLookup = probe =>
             probe < 3 ? TextSurface(null) : TextSurface("telescope"),
         verifyProbes: probes => probes == 3);
     Test("Cold Chromium renderer populates initially empty TextPattern during the first click", null,
         "telescope", "uia", 0, process: "ChatGPT", title: ChatTitle, className: ChromiumRenderer,
-        arrange: () => AutomationElement.PointLookup = probe =>
+        arrange: () => IUIAutomationElement.PointLookup = probe =>
             TextSurface(probe < 4 ? "" : "telescope"),
         verifyProbes: probes => probes == 4);
     Test("Warm Chromium renderer returns a word in one probe", TextSurface("telescope"),
@@ -34,7 +34,7 @@ try
     var readiness = new Stopwatch();
     Test("One cold double-click survives a renderer that publishes TextPattern after 1150 ms", null,
         "telescope", "uia", 0, process: "desktopreader", title: ChatTitle, className: ChromiumRenderer,
-        arrange: () => AutomationElement.PointLookup = probe =>
+        arrange: () => IUIAutomationElement.PointLookup = probe =>
         {
             readiness.Start();
             return TextSurface(readiness.ElapsedMilliseconds >= 1150 ? "telescope" : null);
@@ -44,7 +44,7 @@ try
         arrange: () =>
         {
             readiness.Reset();
-            AutomationElement.PointLookup = probe =>
+            IUIAutomationElement.PointLookup = probe =>
             {
                 readiness.Start();
                 return TextSurface(readiness.ElapsedMilliseconds >= 1774 ? "telescope" : "");
@@ -55,14 +55,14 @@ try
         arrange: () =>
         {
             Native.MouseRelease = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 7 / 10;
-            AutomationElement.PointLookup = probe => TextSurface(Native.IsDown(Native.VK_LBUTTON) ? "" : "telescope");
+            IUIAutomationElement.PointLookup = probe => TextSurface(Native.IsDown(Native.VK_LBUTTON) ? "" : "telescope");
         }, verifyDuration: ms => ms < 3600);
     Test("A later selection is ignored when a cold capture loses foreground", null,
         null, "none", 0, process: "desktopreader", title: ChatTitle, className: ChromiumRenderer,
         arrange: () =>
         {
             readiness.Restart();
-            AutomationElement.PointLookup = probe =>
+            IUIAutomationElement.PointLookup = probe =>
             {
                 if (readiness.ElapsedMilliseconds < 600) return TextSurface(null);
                 Native.Foreground = new IntPtr(2);
@@ -71,7 +71,7 @@ try
         }, verifyDuration: ms => ms >= 600 && ms < 1500);
     Test("Superseding input cancels the same cold gesture without exhausting its deadline", null,
         null, "none", 0, process: "desktopreader", title: ChatTitle, className: ChromiumRenderer,
-        arrange: () => { readiness.Restart(); AutomationElement.PointLookup = probe => TextSurface(null); },
+        arrange: () => { readiness.Restart(); IUIAutomationElement.PointLookup = probe => TextSurface(null); },
         isCurrent: () => readiness.ElapsedMilliseconds < 600,
         verifyDuration: ms => ms >= 600 && ms < 1500);
 #if !BEFORE_FIX
@@ -80,7 +80,7 @@ try
 #endif
     Test("Chromium foreground change cancels retry even with a new readable selection", null,
         null, "none", 0, process: "ChatGPT", title: ChatTitle, className: ChromiumRenderer,
-        arrange: () => AutomationElement.PointLookup = probe =>
+        arrange: () => IUIAutomationElement.PointLookup = probe =>
         {
             if (probe > 1) return TextSurface("foreign");
             Native.Foreground = new IntPtr(2);
@@ -89,9 +89,9 @@ try
         verifyProbes: probes => probes == 1);
     Test("Superseded Chromium request stops before it reads the next selection", null,
         null, "none", 0, process: "ChatGPT", title: ChatTitle, className: ChromiumRenderer,
-        arrange: () => AutomationElement.PointLookup = probe =>
+        arrange: () => IUIAutomationElement.PointLookup = probe =>
             TextSurface(probe == 1 ? "" : "superseded"),
-        isCurrent: () => AutomationElement.ProbeCount == 0,
+        isCurrent: () => IUIAutomationElement.ProbeCount == 0,
         verifyProbes: probes => probes == 1);
     Test("Ordinary UIA no-pattern miss is still immediate", TextSurface(null),
         null, "none", 0, process: "notepad", title: "Synthetic editor", className: "Edit",
@@ -101,32 +101,32 @@ try
         className: ChromiumRenderer, verifyProbes: probes => probes == 1);
     Test("PDF without a filename, stale UIA bounds", Pdf("previous", Far()), "January", "clipboard", 1,
         title: "Lecture slides");
-    Test("PDF extension document, empty UIA selection", new AutomationElement
+    Test("PDF extension document, empty UIA selection", new IUIAutomationElement
         {
-            Type = ControlType.Document, Name = "Lecture slides",
+            Type = UIA_ControlTypeIds.UIA_DocumentControlTypeId, Name = "Lecture slides",
             Value = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/edge_pdf/index.html",
             Text = ""
         }, "January", "clipboard", 1, title: "Lecture slides");
-    Test("Edge PDF toolbar", new AutomationElement
+    Test("Edge PDF toolbar", new IUIAutomationElement
         {
-            Type = ControlType.Edit,
+            Type = UIA_ControlTypeIds.UIA_EditControlTypeId,
             Parent = Pdf(null, Near())
         }, null, "none", 0);
-    Test("HTML with a PDF-related title", new AutomationElement
+    Test("HTML with a PDF-related title", new IUIAutomationElement
         {
-            Type = ControlType.Document, Value = "https://example.test/articles/pdf",
+            Type = UIA_ControlTypeIds.UIA_DocumentControlTypeId, Value = "https://example.test/articles/pdf",
             Text = "passive", Bounds = Near()
         }, "passive", "uia", 0, title: "A PDF guide");
-    Test("Stale selection in normal browser document", new AutomationElement
+    Test("Stale selection in normal browser document", new IUIAutomationElement
         {
-            Type = ControlType.Document, Value = "https://example.test/articles/pdf",
+            Type = UIA_ControlTypeIds.UIA_DocumentControlTypeId, Value = "https://example.test/articles/pdf",
             Text = "previous", Bounds = Far()
         }, null, "none", 0, title: "Download manual.pdf");
     Test("Dedicated PDF reader with stale bounds", Pdf("previous", Far()), "January", "clipboard", 1,
         process: "SumatraPDF", title: "Lecture slides");
-    Test("PDF title alone does not classify an HTML document", new AutomationElement
+    Test("PDF title alone does not classify an HTML document", new IUIAutomationElement
         {
-            Type = ControlType.Document, Name = "PDF Document", Value = "https://example.test/manual",
+            Type = UIA_ControlTypeIds.UIA_DocumentControlTypeId, Name = "PDF Document", Value = "https://example.test/manual",
             Text = "passive", Bounds = Near()
         }, "passive", "uia", 0, title: "PDF Document");
     Test("Copy waits for mouse-up", Pdf("anuary", Near()), "January", "clipboard", 1,
@@ -136,9 +136,9 @@ try
     Test("Browser text and its HTML are restored after PDF selection", Pdf("anuary", Near()),
         "January", "clipboard", 1, arrange: () => Native.ClipboardHtml = "<b>original text</b>",
         expectedHtml: "<b>original text</b>");
-    Test("Normal app still uses UIA", new AutomationElement
+    Test("Normal app still uses UIA", new IUIAutomationElement
         {
-            Type = ControlType.Edit, Text = "passive", Bounds = Near()
+            Type = UIA_ControlTypeIds.UIA_EditControlTypeId, Text = "passive", Bounds = Near()
         }, "passive", "uia", 0, process: "notepad");
     Test("PDF with copy disabled", Pdf("January", Near()), "January", "uia", 0, mode: "off");
     Test("PDF blank click does not overwrite the clipboard", Pdf("previous", Far()),
@@ -164,25 +164,25 @@ return failures == 0 ? 0 : 1;
 
 static Rect[] Near() => new[] { new Rect(30, 30, 40, 20) };
 static Rect[] Far() => new[] { new Rect(300, 300, 40, 20) };
-static AutomationElement TextSurface(string text) => new()
+static IUIAutomationElement TextSurface(string text) => new()
 {
-    Type = ControlType.Text, Text = text, Bounds = Near()
+    Type = UIA_ControlTypeIds.UIA_TextControlTypeId, Text = text, Bounds = Near()
 };
 
-static AutomationElement Pdf(string text, Rect[] bounds) => new()
+static IUIAutomationElement Pdf(string text, Rect[] bounds) => new()
 {
-    Type = ControlType.Text, Text = text, Bounds = bounds,
-    Parent = new() { Type = ControlType.Document, Name = "PDF Document" }
+    Type = UIA_ControlTypeIds.UIA_TextControlTypeId, Text = text, Bounds = bounds,
+    Parent = new() { Type = UIA_ControlTypeIds.UIA_DocumentControlTypeId, Name = "PDF Document" }
 };
 
 #if !BEFORE_FIX
 void TestPreparation()
 {
     Native.Reset("desktopreader", ChatTitle, ChromiumRenderer);
-    AutomationElement.Reset(null);
+    IUIAutomationElement.Reset(null);
     using var reached = new ManualResetEventSlim();
     int selected = 0;
-    AutomationElement.PointLookup = probe =>
+    IUIAutomationElement.PointLookup = probe =>
     {
         reached.Set();
         return TextSurface(Volatile.Read(ref selected) == 0 ? "old" : "telescope");
@@ -193,39 +193,39 @@ void TestPreparation()
     Volatile.Write(ref selected, 1);
     CaptureResult result = capture.CaptureAsync(new IntPtr(1), 40, 40).GetAwaiter().GetResult();
     bool pass = primed && result.Text == "telescope" && result.Method == "uia" &&
-        TextPattern.Reads == 1 && Native.CopyRequests == 0 && Native.RestoreWrites == 0;
+        IUIAutomationTextPattern.Reads == 1 && Native.CopyRequests == 0 && Native.RestoreWrites == 0;
     if (!pass) failures++;
     Console.WriteLine((pass ? "[PASS] " : "[FAIL] ") +
         "First physical press prepares the provider without reading a selection; double-click reads it once" +
-        " primed=" + primed + " selectionReads=" + TextPattern.Reads);
+        " primed=" + primed + " selectionReads=" + IUIAutomationTextPattern.Reads);
 }
 
 void TestWarmMiss()
 {
     Native.Reset("desktopreader", ChatTitle, ChromiumRenderer);
-    AutomationElement.Reset(TextSurface("telescope"));
+    IUIAutomationElement.Reset(TextSurface("telescope"));
     using var capture = new SelectionCapture(new AppSettings());
     CaptureResult first = capture.CaptureAsync(new IntPtr(1), 40, 40).GetAwaiter().GetResult();
-    AutomationElement.Reset(TextSurface(null));
+    IUIAutomationElement.Reset(TextSurface(null));
     var elapsed = Stopwatch.StartNew();
     CaptureResult next = capture.CaptureAsync(new IntPtr(1), 40, 40).GetAwaiter().GetResult();
     bool pass = first.Text == "telescope" && !next.HasText && Native.CopyRequests == 0 &&
-        AutomationElement.ProbeCount <= 5 && elapsed.ElapsedMilliseconds < 950;
+        IUIAutomationElement.ProbeCount <= 5 && elapsed.ElapsedMilliseconds < 950;
     if (!pass) failures++;
     Console.WriteLine((pass ? "[PASS] " : "[FAIL] ") +
         "A later empty double-click in a previously successful renderer uses the short deadline" +
-        " probes=" + AutomationElement.ProbeCount + " ms=" + elapsed.ElapsedMilliseconds);
+        " probes=" + IUIAutomationElement.ProbeCount + " ms=" + elapsed.ElapsedMilliseconds);
 }
 #endif
 
-void Test(string name, AutomationElement surface, string text, string method, int copies,
+void Test(string name, IUIAutomationElement surface, string text, string method, int copies,
     string process = "msedge", string title = "sample.pdf - Browser", string mode = "pdf-only",
     Action arrange = null, string expectedClipboard = "original text", int? expectedWrites = null,
     string className = "", Func<int, bool> verifyProbes = null, Func<bool> isCurrent = null,
     string expectedHtml = null, Func<long, bool> verifyDuration = null)
 {
     Native.Reset(process, title, className);
-    AutomationElement.Reset(surface);
+    IUIAutomationElement.Reset(surface);
     arrange?.Invoke();
     using var capture = new SelectionCapture(new AppSettings { ClipboardFallback = mode });
     var elapsed = Stopwatch.StartNew();
@@ -236,12 +236,12 @@ void Test(string name, AutomationElement surface, string text, string method, in
         Native.ClipboardText == expectedClipboard && Native.ClipboardHtml == expectedHtml &&
         Native.RestoreWrites == writes &&
         !File.Exists(AppPaths.ClipboardFallbackMarker) &&
-        (verifyProbes?.Invoke(AutomationElement.ProbeCount) ?? true) &&
+        (verifyProbes?.Invoke(IUIAutomationElement.ProbeCount) ?? true) &&
         (verifyDuration?.Invoke(elapsed.ElapsedMilliseconds) ?? true) &&
         (!name.Contains("clipboard content") || Native.HasNonTextClipboard);
     if (!pass) failures++;
     Console.WriteLine((pass ? "[PASS] " : "[FAIL] ") + name + " => " + result.Method +
-        " text=" + (result.Text ?? "<none>") + " probes=" + AutomationElement.ProbeCount +
+        " text=" + (result.Text ?? "<none>") + " probes=" + IUIAutomationElement.ProbeCount +
         " copy=" + Native.CopyRequests + " restore=" + Native.RestoreWrites + " ms=" + elapsed.ElapsedMilliseconds);
 }
 
@@ -345,75 +345,86 @@ namespace System.Windows
     }
 }
 
-namespace System.Windows.Automation
+namespace Interop.UIAutomationClient
 {
-    public sealed class ControlType
+    public static class UIA_ControlTypeIds
     {
-        internal static readonly ControlType Document = new(), Edit = new(), MenuItem = new(),
-            TabItem = new(), Text = new(), ToolBar = new();
-        public string ProgrammaticName => "TestControl";
+        public const int UIA_DocumentControlTypeId = 50030, UIA_EditControlTypeId = 50004,
+            UIA_MenuItemControlTypeId = 50011, UIA_TabItemControlTypeId = 50019,
+            UIA_TextControlTypeId = 50020, UIA_ToolBarControlTypeId = 50021;
     }
-    public sealed class AutomationElement
+    public static class UIA_PatternIds { public const int UIA_TextPatternId = 10014; }
+    public static class UIA_PropertyIds { public const int UIA_ValueValuePropertyId = 30045; }
+    public struct tagPOINT { public int x, y; }
+    public interface IUIAutomation
     {
-        private static AutomationElement _pointElement;
-        public static Func<int, AutomationElement> PointLookup;
+        IUIAutomationElement GetRootElement();
+        IUIAutomationElement GetFocusedElement();
+        IUIAutomationElement ElementFromPoint(tagPOINT point);
+        IUIAutomationTreeWalker ControlViewWalker { get; }
+    }
+    public sealed class CUIAutomation8 : IUIAutomation
+    {
+        public IUIAutomationElement GetRootElement() => new();
+        public IUIAutomationElement GetFocusedElement() => null;
+        public IUIAutomationElement ElementFromPoint(tagPOINT point) => IUIAutomationElement.FromPoint();
+        public IUIAutomationTreeWalker ControlViewWalker { get; } = new();
+    }
+    public sealed class IUIAutomationElement
+    {
+        private static IUIAutomationElement _pointElement;
+        public static Func<int, IUIAutomationElement> PointLookup;
         public static int ProbeCount { get; private set; }
 
-        public static void Reset(AutomationElement pointElement)
+        public static void Reset(IUIAutomationElement pointElement)
         {
             _pointElement = pointElement;
             PointLookup = null;
             ProbeCount = 0;
-            TextPattern.Reads = 0;
+            IUIAutomationTextPattern.Reads = 0;
         }
 
-        public static AutomationElement FromPoint(Point point)
+        public static IUIAutomationElement FromPoint()
         {
             ProbeCount++;
             return PointLookup == null ? _pointElement : PointLookup(ProbeCount);
         }
-        public static AutomationElement FocusedElement => null;
-        public static AutomationElement RootElement => new();
-        public AutomationElement Current => this;
-        public AutomationElement Parent;
-        public string ClassName = "";
-        public string Name = "";
-        public string Text, Value;
-        public Rect[] Bounds = Array.Empty<Rect>();
-        public ControlType Type;
-        public ControlType ControlType => Type;
-        public object GetCurrentPropertyValue(object property, bool ignoreDefault) => Value;
-        public bool TryGetCurrentPattern(object pattern, out object result)
-        {
-            result = Text == null ? null : new TextPattern(Text, Bounds);
-            return result != null;
-        }
-    }
-    public static class ValuePattern { public static object ValueProperty => null; }
-    public sealed class TreeWalker
-    {
-        public static TreeWalker ControlViewWalker { get; } = new();
-        public AutomationElement GetParent(AutomationElement current) => current.Parent;
-    }
-}
 
-namespace System.Windows.Automation.Text
-{
-    public sealed class TextPattern
+        public IUIAutomationElement Parent;
+        public string Name = "", ClassName = "", Text, Value;
+        public Rect[] Bounds = Array.Empty<Rect>();
+        public int Type;
+        public int CurrentControlType => Type;
+        public string CurrentName => Name;
+        public string CurrentClassName => ClassName;
+        public object GetCurrentPropertyValueEx(int property, int ignoreDefaultValue) =>
+            property == UIA_PropertyIds.UIA_ValueValuePropertyId ? Value : null;
+        public object GetCurrentPattern(int pattern) =>
+            pattern == UIA_PatternIds.UIA_TextPatternId && Text != null ? new IUIAutomationTextPattern(Text, Bounds) : null;
+    }
+
+    public sealed class IUIAutomationTreeWalker
     {
-        public TextPattern(string text, Rect[] bounds) => _selection = new TextPatternRange(text, bounds);
-        private readonly TextPatternRange _selection;
-        public static object Pattern => null;
+        public IUIAutomationElement GetParentElement(IUIAutomationElement element) => element.Parent;
+    }
+    public sealed class IUIAutomationTextPattern(string text, Rect[] bounds)
+    {
         public static int Reads;
-        public TextPatternRange[] GetSelection()
+        public IUIAutomationTextRangeArray GetSelection()
         {
             Interlocked.Increment(ref Reads);
-            return new[] { _selection };
+            return new IUIAutomationTextRangeArray(new IUIAutomationTextRange(text, bounds));
         }
     }
-    public sealed record TextPatternRange(string Text, Rect[] Bounds)
+    public sealed class IUIAutomationTextRangeArray(IUIAutomationTextRange range)
     {
-        public string GetText(int length) => Text;
-        public Rect[] GetBoundingRectangles() => Bounds;
+        public int Length => 1;
+        public IUIAutomationTextRange GetElement(int index) => index == 0 ? range : throw new ArgumentOutOfRangeException();
+    }
+    public sealed record IUIAutomationTextRange(string Text, Rect[] Bounds)
+    {
+        public string GetText(int length) => length < 0 || length >= Text.Length ? Text : Text[..length];
+        public double[] GetBoundingRectangles() =>
+            Bounds.SelectMany(rect => new[] { rect.Left, rect.Top, rect.Width, rect.Height }).ToArray();
     }
 }
