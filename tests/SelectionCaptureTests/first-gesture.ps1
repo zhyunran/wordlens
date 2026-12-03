@@ -141,6 +141,7 @@ document.addEventListener('dblclick', () => {
     $null = [FixtureDesktop]::SetForegroundWindow($window)
     $null = Wait-For 'the fixture to own foreground' { [FixtureDesktop]::GetForegroundWindow() -eq $window } 5
     if ((Read-FixtureLog) -match 'double-click at|popup shown') { throw 'Unexpected gesture before the test.' }
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
     [FixtureDesktop]::DoubleClickCenter($window)
     $null = Wait-For 'one page double-click and its exact native selection' {
         [FixtureDesktop]::Find('WL-fixture-selected-1-telescope', 0) -eq $window
@@ -150,7 +151,8 @@ document.addEventListener('dblclick', () => {
         if ((Read-FixtureLog) -notmatch "popup shown for 'telescope' found=True") { return }
         $handle = [FixtureDesktop]::Find('WordLens', $app.Id)
         if ($handle -ne [intptr]::Zero) { $handle }
-    } 35
+    } 10
+    $elapsed.Stop()
     # Use the Windows PowerShell desktop assemblies after the page's first gesture.
     $checkScript = Join-Path $testRoot 'read-popup.ps1'
     @'
@@ -171,7 +173,7 @@ if (!$label -or $label.Current.IsOffscreen) { throw 'The visible headword is mis
     $log = Read-FixtureLog
     if ([regex]::Matches($log, 'double-click at').Count -ne 1 -or [regex]::Matches($log, 'popup shown for').Count -ne 1 -or
         $log -notmatch 'capture hwnd=.+method=uia pdf=False') { throw 'Unexpected capture or duplicate gestures.' }
-    Write-Output 'PASS: first double-click in fresh Chromium selected telescope and displayed its visible dictionary entry; browser retained foreground.'
+    Write-Output "PASS: first double-click in fresh Chromium selected telescope and displayed its visible entry in $($elapsed.ElapsedMilliseconds) ms, with the browser still in the foreground."
 }
 catch {
     Write-Host ("Hosted runner session {0}, foreground HWND {1}" -f

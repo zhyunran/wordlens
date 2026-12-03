@@ -1,6 +1,6 @@
 # WordLens 双击查词
 
-[下载 Windows 安装包](https://github.com/zhyunran/wordlens/releases/latest) · [English developer guide](README.en.md)
+[下载 Windows 安装包](https://github.com/zhyunran/wordlens/releases/latest) · [更新日志](CHANGELOG.md) · [English developer guide](README.en.md)
 
 读英文网页、论文或文档时，双击一个单词，就能在原文旁看到中文释义和音标，也可以点一下听发音。内置英汉和汉英词典，安装后可以离线查词。
 
