@@ -23,3 +23,7 @@ jobs:
         run: dotnet run --project tests/SelectionCaptureTests -c Release
       - name: Restore native clipboard formats in a private window station
         run: dotnet run --project tests/ClipboardTests -c Release -- --disposable-ci
+      - name: Open the first selected word in fresh Chromium
+        if: success() || failure()
+        shell: pwsh
+        run: ./tests/SelectionCaptureTests/first-gesture.ps1 -AppExe ./src/WordLens/bin/Release/net8.0-windows/win-x64/WordLens.exe
