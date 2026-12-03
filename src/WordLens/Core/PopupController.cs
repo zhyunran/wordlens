@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -41,10 +42,15 @@ namespace WordLens.Core
         private readonly Dispatcher _dispatcher;
         private readonly DispatcherTimer _closeTimer;
         private readonly DispatcherTimer _fgTimer;
+        private readonly Stack<(LookupResult Result, double ScrollOffset)> _backStack =
+            new Stack<(LookupResult Result, double ScrollOffset)>();
 
         private IntPtr _sourceRoot;
         private int _generation;
         private uint _lastMouseDownTime;
+        private IntPtr _lastPressWindow;
+        private volatile bool _watchPopupInput;
+        private int _navigationVersion;
         private LookupResult _current;
         private CaptureResult _lastCapture;
         private bool _disposed;
@@ -80,7 +86,9 @@ namespace WordLens.Core
                 SettingsRequested?.Invoke();
             };
             _window.CloseRequested += (s, e) => HidePopup();
-            _window.SuggestionRequested += (s, word) => LookupSuggestion(word);
+            _window.SuggestionRequested += (s, word) => LookupInsideCard(word);
+            _window.DefinitionWordRequested += (s, word) => LookupInsideCard(word);
+            _window.BackRequested += (s, e) => Back();
 
             _closeTimer = new DispatcherTimer
             {
@@ -179,16 +187,12 @@ namespace WordLens.Core
         {
             if (_disposed || result == null || gen != Volatile.Read(ref _generation)) return;
 
-            _current = result;
+            ResetNavigation();
             _lastCapture = capture;
 
-            string headword = result.Found ? result.Primary.Row.Headword : result.DisplayQuery;
-            if (_settings.HistoryEnabled)
-                _history.AddHistory(headword, capture == null ? "" : capture.ProcessName);
-
-            bool favorite = _history.IsFavorite(headword);
-            _window.Render(result, favorite, _settings);
+            string headword = RenderPage(result, remember: true);
             _window.ShowNearPhysical(x, y);
+            _watchPopupInput = true;
 
             _sourceRoot = Native.GetAncestor(Native.GetForegroundWindow(), 2);
             if (_sourceRoot == IntPtr.Zero) _sourceRoot = Native.GetForegroundWindow();
@@ -203,6 +207,24 @@ namespace WordLens.Core
             if (_settings.AutoSpeak && result.Found) SpeakWord(result.Primary);
         }
 
+        private string RenderPage(LookupResult result, bool remember, double scrollOffset = 0)
+        {
+            _current = result;
+            string headword = result.Found ? result.Primary.Row.Headword : result.DisplayQuery;
+            if (remember && _settings.HistoryEnabled)
+                _history.AddHistory(headword, _lastCapture?.ProcessName ?? "");
+
+            _window.Render(result, _history.IsFavorite(headword), _settings,
+                _backStack.Count > 0, scrollOffset);
+            return headword;
+        }
+
+        private void ResetNavigation()
+        {
+            _navigationVersion++;
+            _backStack.Clear();
+        }
+
         private void StartCloseTimer()
         {
             _closeTimer.Stop();
@@ -215,18 +237,29 @@ namespace WordLens.Core
             // The hook raises DoubleClick before MouseDown for the second press.
             // Later presses invalidate an outstanding selection read, even if they are single clicks.
             Volatile.Write(ref _lastMouseDownTime, e.Time);
-            if (_window.IsShown && _settings.CloseOnOutsideClick &&
+            if (!e.IsDoubleClick && _settings.Enabled && _settings.LookupOnDoubleClick &&
+                e.Hwnd != _lastPressWindow)
+            {
+                _lastPressWindow = e.Hwnd;
+                if (e.Hwnd != IntPtr.Zero && Native.PidOf(e.Hwnd) != Environment.ProcessId &&
+                    !IsExcluded(Native.ProcessNameOf(e.Hwnd)))
+                    _capture.PrepareForClick(e.Hwnd, e.X, e.Y);
+            }
+            if (_watchPopupInput && _settings.CloseOnOutsideClick &&
                 Native.PidOf(e.Hwnd) != Environment.ProcessId)
                 _dispatcher.BeginInvoke(new Action(HidePopup));
         }
 
         private void OnKeyDown(object sender, KeyHookEventArgs e)
         {
-            if (_window.IsShown && e.VkCode == 27) _dispatcher.BeginInvoke(new Action(HidePopup));
+            if (_watchPopupInput && e.VkCode == 27) _dispatcher.BeginInvoke(new Action(HidePopup));
         }
 
         public void HidePopup()
         {
+            _watchPopupInput = false;
+            ResetNavigation();
+            _current = null;
             _closeTimer.Stop();
             _fgTimer.Stop();
             Log.Info("popup hidden");
@@ -291,18 +324,43 @@ namespace WordLens.Core
             }
         }
 
-        private void LookupSuggestion(string word)
+        private async void LookupInsideCard(string word)
         {
+            if (_disposed || _current == null || string.IsNullOrWhiteSpace(word) ||
+                string.Equals(_current.DisplayQuery, word, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            int navigation = ++_navigationVersion;
+            int generation = Volatile.Read(ref _generation);
+            string source = _lastCapture?.ProcessName ?? "";
+            StartCloseTimer();
             try
             {
-                LookupResult result = _lookup.Lookup(word, _lastCapture == null ? "" : _lastCapture.ProcessName);
-                int gen = Volatile.Read(ref _generation);
-                Present(result, _lastCapture, (int)_window.Position.X, (int)_window.Position.Y, gen);
+                LookupResult result = await Task.Run(() => _lookup.Lookup(word, source));
+                if (_disposed || navigation != _navigationVersion ||
+                    generation != Volatile.Read(ref _generation))
+                    return;
+
+                _backStack.Push((_current, _window.ScrollOffset));
+                RenderPage(result, remember: true);
+                _window.KeepOnScreen();
+                StartCloseTimer();
+                if (_settings.AutoSpeak && result.Found) SpeakWord(result.Primary);
             }
             catch (Exception ex)
             {
-                Log.Error("suggestion lookup failed", ex);
+                Log.Error("lookup inside card failed", ex);
             }
+        }
+
+        private void Back()
+        {
+            if (_disposed || !_backStack.TryPop(out var page)) return;
+
+            _navigationVersion++;
+            RenderPage(page.Result, remember: false, scrollOffset: page.ScrollOffset);
+            _window.KeepOnScreen();
+            StartCloseTimer();
         }
 
         /// <summary>Global hotkey path: look up whatever is selected in the foreground window.</summary>

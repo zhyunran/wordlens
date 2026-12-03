@@ -139,6 +139,11 @@
                         <WrapPanel x:Name="TagsPanel" Margin="0,9,0,0" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button x:Name="BackButton" Style="{StaticResource IconBtn}" Visibility="Collapsed"
+                                ToolTip="返回上一词" AutomationProperties.Name="返回上一词">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"
+                                       Foreground="#64748B" Text="&#xE72B;" />
+                        </Button>
                         <Button x:Name="SpeakerButton" Style="{StaticResource IconBtn}" ToolTip="朗读发音">
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="17"
                                        Foreground="#475569" Text="&#xE767;" />

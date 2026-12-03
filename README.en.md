@@ -4,20 +4,26 @@
 
 WordLens is an offline Windows tray dictionary for Chinese-speaking readers. Double-clicking a word in another app shows its meaning beside the selection. The UI is in Simplified Chinese. The code demonstrates a local text-selection and lookup workflow built with C#, WPF, Windows UI Automation, SQLite, and SAPI.
 
+To upgrade, run `WordLens-1.0.4-Setup.exe`. Setup closes the running instance and, by default, starts the new version quietly in the tray. The login startup preference and user data carry over.
+
 ## Source map
 
 | Component | Responsibility |
 | --- | --- |
 | [MouseHook.cs](src/WordLens/Core/MouseHook.cs) | Global left-button events and double-click detection |
-| [SelectionCapture.cs](src/WordLens/Core/SelectionCapture.cs) | UI Automation `TextPattern` ranges, PDF recognition, and the viewer's copy command |
-| [ClipboardCompat.cs](src/WordLens/Core/ClipboardCompat.cs) | Win32 Unicode text and sequence-guarded clipboard restoration |
+| [SelectionCapture.cs](src/WordLens/Core/SelectionCapture.cs) | UI Automation `TextPattern` ranges, Chromium startup retries, PDF recognition, and the viewer's copy command |
+| [ClipboardCompat.cs](src/WordLens/Core/ClipboardCompat.cs) | Win32 snapshots for supported text formats and sequence-guarded clipboard restoration |
 | [LookupService.cs](src/WordLens/Core/LookupService.cs) | Local dictionary lookup and inflection handling |
-| [PopupController.cs](src/WordLens/Core/PopupController.cs) | Lookup orchestration and the non-activating WPF popup |
+| [PopupController.cs](src/WordLens/Core/PopupController.cs) | Lookup orchestration, in-card navigation, and the non-activating WPF popup |
 | [Autostart.cs](src/WordLens/Core/Autostart.cs) | Per-user login registration for the quiet `--startup` path |
 | [Import/](src/WordLens/Import) | StarDict, tabular, JSON, and WordLens dictionary importers |
 | [installer/](installer) | WinForms installer bootstrapper and embedded application payload |
 
-For browser PDF surfaces, WordLens can verify an incomplete or stale UI Automation range with the viewer's copied text. It checks the foreground window before sending the copy shortcut, protects clipboard formats it cannot faithfully restore, and looks up the text supplied by the viewer. Ordinary text controls typically use UI Automation alone.
+The first mouse press in a Chromium window starts preparing the accessibility tree before the second press. If the text selection is still unavailable, WordLens retries the same lookup while the gesture and its target window are current. Ordinary text controls continue to use the existing UI Automation path.
+
+For browser PDF surfaces, WordLens can verify an incomplete or stale UI Automation range with the viewer's copied text. Before sending the copy shortcut, it checks the foreground window and snapshots supported clipboard formats, including plain text, HTML, and RTF. It skips simulated copying when it encounters a format it cannot restore safely. It checks the clipboard sequence before attempting restoration to protect newer clipboard contents.
+
+Double-click an English word in a card's definition to look it up in that card. The back arrow returns to the previous entry and scroll position. The typed lookup window can be moved by dragging its header or the border around the content.
 
 ## Build
 

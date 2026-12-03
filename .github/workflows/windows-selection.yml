@@ -1,0 +1,25 @@
+name: Windows selection tests
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  selection:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build WordLens
+        run: dotnet build src/WordLens/WordLens.csproj -c Release
+      - name: Exercise selection timing and cancellation
+        run: dotnet run --project tests/SelectionCaptureTests -c Release
+      - name: Restore native clipboard formats in a private window station
+        run: dotnet run --project tests/ClipboardTests -c Release -- --disposable-ci

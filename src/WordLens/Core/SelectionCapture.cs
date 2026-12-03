@@ -36,6 +36,7 @@ namespace WordLens.Core
         private readonly AppSettings _settings;
         private readonly bool _clipboardSafeMode;
         private volatile bool _disposed;
+        private IntPtr _readyRenderer;
 
         private static readonly HashSet<string> BrowserProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -53,6 +54,7 @@ namespace WordLens.Core
         private const string ChromiumPdfViewerHost = "mhjfbmdgcfjbbpaeojofohoefgiehjai";
         private const string ChromiumRendererWindowClass = "Chrome_RenderWidgetHostHWND";
         private static readonly int[] ChromiumRetryDelaysMs = { 35, 70, 110, 150 };
+        private const int ColdRendererBudgetMs = 2100;
 
         public SelectionCapture(AppSettings settings = null)
         {
@@ -81,6 +83,20 @@ namespace WordLens.Core
         {
             foreach (Request req in _queue.GetConsumingEnumerable())
             {
+                if (req.Tcs == null)
+                {
+                    // The first button-down can wake an on-demand accessibility provider
+                    // before the second press selects a word. Never read text on this path.
+                    try
+                    {
+                        if (HasTargetForeground(req.Hwnd) &&
+                            Native.WindowFromPoint(new Native.POINT { X = req.X, Y = req.Y }) == req.Hwnd)
+                            AutomationElement.FromPoint(new Point(req.X, req.Y))
+                                ?.TryGetCurrentPattern(TextPattern.Pattern, out _);
+                    }
+                    catch (Exception ex) { Log.Warn("Could not prepare accessibility provider: " + ex.GetType().Name); }
+                    continue;
+                }
                 CaptureResult result;
                 try
                 {
@@ -97,6 +113,14 @@ namespace WordLens.Core
                 }
                 try { req.Tcs.TrySetResult(result); } catch { }
             }
+        }
+
+        // Called only after the controller has checked the user's lookup exclusions.
+        public void PrepareForClick(IntPtr hwnd, int x, int y)
+        {
+            if (_disposed || hwnd == IntPtr.Zero || Native.ClassOf(hwnd) != ChromiumRendererWindowClass) return;
+            try { _queue.Add(new Request { Hwnd = hwnd, X = x, Y = y }); }
+            catch (InvalidOperationException) when (_disposed) { }
         }
 
         public Task<CaptureResult> CaptureAsync(IntPtr hwnd, int x, int y, Func<bool> isCurrent = null)
@@ -136,8 +160,8 @@ namespace WordLens.Core
             bool isPdf = DedicatedPdfProcesses.Contains(process);
             bool renderer = string.Equals(Native.ClassOf(req.Hwnd), ChromiumRendererWindowClass,
                 StringComparison.Ordinal);
-            int maxProbes = renderer ? ChromiumRetryDelaysMs.Length + 1 : 3;
-            int retryBudgetMs = renderer ? 550 : 450;
+            bool coldRenderer = renderer && _readyRenderer != req.Hwnd;
+            int retryBudgetMs = coldRenderer ? ColdRendererBudgetMs : renderer ? 550 : 450;
             int probes = 0;
             string selection = null;
             bool selectionNear = false;
@@ -146,10 +170,10 @@ namespace WordLens.Core
             bool documentLike = false;
             bool staleSelection = false;
 
-            bool TargetIsCurrent() => req.IsCurrent?.Invoke() != false &&
+            bool TargetIsCurrent() => !_disposed && req.IsCurrent?.Invoke() != false &&
                 (!renderer || HasTargetForeground(req.Hwnd));
 
-            for (int attempt = 0; attempt < maxProbes; attempt++)
+            for (int attempt = 0; ; attempt++)
             {
                 if (!TargetIsCurrent()) return res;
                 probes++;
@@ -188,16 +212,18 @@ namespace WordLens.Core
 
                 // A Chromium renderer may still be publishing its accessibility tree or
                 // selection. Recheck the same click even if the first probe had no TextPattern.
-                if (selection != null || (isBrowser && isPdf) || (!renderer && !hadPattern) ||
-                    attempt + 1 == maxProbes)
+                if (selection != null || (isBrowser && isPdf) || (!renderer && (!hadPattern || probes >= 3)) ||
+                    (renderer && !coldRenderer && probes > ChromiumRetryDelaysMs.Length))
                     break;
 
-                int delay = renderer ? ChromiumRetryDelaysMs[attempt] : 30;
-                if (sw.ElapsedMilliseconds + delay > retryBudgetMs) break;
-                Thread.Sleep(delay);
+                int remaining = retryBudgetMs - (int)sw.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                int delay = renderer ? ChromiumRetryDelaysMs[Math.Min(attempt, ChromiumRetryDelaysMs.Length - 1)] : 30;
+                Thread.Sleep(Math.Min(remaining, delay));
             }
 
             if (!TargetIsCurrent()) return res;
+            if (renderer && selection != null) _readyRenderer = req.Hwnd;
 
             res.TextSurfaceDetected = hadPattern || documentLike || isPdf;
             string mode = (_settings?.ClipboardFallback ?? "pdf-only").Trim().ToLowerInvariant();

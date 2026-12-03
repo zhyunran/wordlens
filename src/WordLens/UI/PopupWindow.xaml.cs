@@ -15,6 +15,12 @@ namespace WordLens.UI
 {
     public partial class PopupWindow : Window
     {
+        private static readonly Regex PartOfSpeechPrefix = new Regex(
+            @"^((?:n|v|vt|vi|a|adj|ad|adv|prep|pron|art|conj|int|interj|det|num|abbr|aux|pl)\.)\s*(.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex DefinitionWord = new Regex(
+            @"\p{L}[\p{L}\p{M}\p{Nd}]*(?:['’‐‑-]\p{L}[\p{L}\p{M}\p{Nd}]*)*");
+
         private LookupResult _result;
         private AppSettings _settings;
         private bool _favorite;
@@ -30,6 +36,8 @@ namespace WordLens.UI
         public event EventHandler SettingsRequested;
         public event EventHandler CloseRequested;
         public event EventHandler<string> SuggestionRequested;
+        public event EventHandler<string> DefinitionWordRequested;
+        public event EventHandler BackRequested;
 
         public PopupWindow()
         {
@@ -41,6 +49,8 @@ namespace WordLens.UI
             SearchButton.Click += (s, e) => SearchRequested?.Invoke(this, EventArgs.Empty);
             SettingsButton.Click += (s, e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
             CloseButton.Click += (s, e) => CloseRequested?.Invoke(this, EventArgs.Empty);
+            BackButton.Click += (s, e) => BackRequested?.Invoke(this, EventArgs.Empty);
+            BodyPanel.MouseLeftButtonDown += OnDefinitionMouseDown;
             _copyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
             _copyTimer.Tick += (s, e) => { _copyTimer.Stop(); CopyGlyph.Text = "\uE8C8"; };
         }
@@ -57,7 +67,8 @@ namespace WordLens.UI
             catch { }
         }
 
-        public void Render(LookupResult result, bool favorite, AppSettings settings)
+        public void Render(LookupResult result, bool favorite, AppSettings settings,
+            bool canGoBack = false, double scrollOffset = 0)
         {
             _result = result;
             _settings = settings;
@@ -75,6 +86,7 @@ namespace WordLens.UI
             TagsPanel.Children.Clear();
             InflectionBadge.Visibility = Visibility.Collapsed;
             LangBadge.Visibility = Visibility.Collapsed;
+            BackButton.Visibility = canGoBack ? Visibility.Visible : Visibility.Collapsed;
 
             if (result != null && result.Found)
                 RenderFound(result, scale);
@@ -83,7 +95,17 @@ namespace WordLens.UI
 
             UpdateFavoriteVisual();
             SizeToContent = SizeToContent.Height;
+            BodyScroll.ScrollToVerticalOffset(scrollOffset);
             if (IsVisible) UpdateLayout();
+        }
+
+        private void OnDefinitionMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount != 2 || Keyboard.Modifiers != ModifierKeys.None) return;
+            if (e.OriginalSource is not Run { Tag: string word }) return;
+
+            e.Handled = true;
+            DefinitionWordRequested?.Invoke(this, word);
         }
 
         private void RenderFound(LookupResult result, double scale)
@@ -167,7 +189,7 @@ namespace WordLens.UI
                     if (translations.Count == 0 && definitions.Count > 0)
                         translations = definitions;
                     foreach (string line in translations)
-                        BodyPanel.Children.Add(MakeSenseLine(line, scale, false));
+                        BodyPanel.Children.Add(MakeSenseLine(line, scale));
                     if (!string.IsNullOrWhiteSpace(entry.Trad) &&
                         !string.Equals(entry.Trad, entry.Row.Headword, StringComparison.Ordinal))
                         BodyPanel.Children.Add(MakeMetaLine("繁体  " + entry.Trad, scale));
@@ -182,7 +204,7 @@ namespace WordLens.UI
                     if (translations.Count == 0 && definitions.Count == 0)
                         BodyPanel.Children.Add(MakeMetaLine("（该词条没有释义内容）", scale));
                     foreach (string line in translations)
-                        BodyPanel.Children.Add(MakeSenseLine(line, scale, false));
+                        BodyPanel.Children.Add(MakeSenseLine(line, scale));
                     if (_settings.ShowEnglishDefinition && definitions.Count > 0 && translations.Count > 0)
                     {
                         BodyPanel.Children.Add(MakeSectionLabel("英文释义", scale));
@@ -195,7 +217,7 @@ namespace WordLens.UI
                 }
             }
 
-            BodyPanel.Children.Add(MakeMetaLine("双击任意单词即可再次查词 · Esc 关闭", scale, true));
+            BodyPanel.Children.Add(MakeMetaLine("双击释义里的英文单词继续查词 · Esc 关闭", scale, true));
         }
 
         private void RenderNotFound(LookupResult result, double scale)
@@ -297,7 +319,7 @@ namespace WordLens.UI
             };
         }
 
-        private TextBlock MakeSenseLine(string line, double scale, bool chinesePhrase)
+        private TextBlock MakeSenseLine(string line, double scale)
         {
             var tb = new TextBlock
             {
@@ -309,7 +331,7 @@ namespace WordLens.UI
                 Margin = new Thickness(0, 0, 0, 3 * scale),
                 FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI")
             };
-            Match m = Regex.Match(line, @"^([A-Za-z]{1,6}\.)\s*(.+)$");
+            Match m = PartOfSpeechPrefix.Match(line);
             if (m.Success)
             {
                 tb.Inlines.Add(new Run(m.Groups[1].Value)
@@ -318,20 +340,20 @@ namespace WordLens.UI
                     FontWeight = FontWeights.SemiBold,
                     Foreground = Brush("#4F46E5")
                 });
-                tb.Inlines.Add(new Run("  " + m.Groups[2].Value));
+                tb.Inlines.Add(new Run("  "));
+                AddLookupWords(tb, m.Groups[2].Value);
             }
             else
             {
-                tb.Text = line;
+                AddLookupWords(tb, line);
             }
             return tb;
         }
 
         private TextBlock MakeDefinitionLine(string line, double scale)
         {
-            return new TextBlock
+            var tb = new TextBlock
             {
-                Text = line,
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = 13 * scale,
                 LineHeight = 20 * scale,
@@ -339,6 +361,28 @@ namespace WordLens.UI
                 Foreground = Brush("#64748B"),
                 Margin = new Thickness(0, 0, 0, 2 * scale)
             };
+            Match prefix = PartOfSpeechPrefix.Match(line);
+            int start = prefix.Success ? prefix.Groups[2].Index : 0;
+            if (start > 0) tb.Inlines.Add(new Run(line.Substring(0, start)));
+            AddLookupWords(tb, line.Substring(start));
+            return tb;
+        }
+
+        private void AddLookupWords(TextBlock block, string text)
+        {
+            int end = 0;
+            foreach (var match in DefinitionWord.EnumerateMatches(text))
+            {
+                if (match.Length > _settings.MaxSelectionChars) continue;
+                string word = text.Substring(match.Index, match.Length);
+                if (TextUtil.ContainsCjk(word)) continue;
+
+                if (end < match.Index)
+                    block.Inlines.Add(new Run(text.Substring(end, match.Index - end)));
+                block.Inlines.Add(new Run(word) { Tag = word });
+                end = match.Index + match.Length;
+            }
+            if (end < text.Length) block.Inlines.Add(new Run(text.Substring(end)));
         }
 
         private TextBlock MakeSectionLabel(string text, double scale)
@@ -445,6 +489,20 @@ namespace WordLens.UI
             if (IsVisible) ShowNearPhysical(_lastX, _lastY);
         }
 
+        public void KeepOnScreen()
+        {
+            if (!IsVisible) return;
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (!Native.GetWindowRect(hwnd, out Native.RECT rect)) return;
+
+            Native.RECT area = Native.GetWorkArea(_lastX, _lastY, out _, out _);
+            int height = rect.Bottom - rect.Top;
+            int top = Math.Max(area.Top + 4, Math.Min(rect.Top, area.Bottom - 4 - height));
+            if (top != rect.Top)
+                Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, rect.Left, top, 0, 0,
+                    Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+
         private void FadeIn()
         {
             var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110))
@@ -482,6 +540,6 @@ namespace WordLens.UI
 
         public LookupResult CurrentResult => _result;
 
-        public Point Position => new Point(_lastX, _lastY);
+        public double ScrollOffset => BodyScroll.VerticalOffset;
     }
 }

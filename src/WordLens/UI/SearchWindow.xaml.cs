@@ -470,12 +470,15 @@ namespace WordLens.UI
             return (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
         }
 
-        private void HeaderBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        private void DragArea_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.ButtonState == MouseButtonState.Pressed)
-            {
-                try { DragMove(); } catch { }
-            }
+            // Only the card's own padding and border count as handles. Content keeps its input.
+            if (ReferenceEquals(sender, Card) && !ReferenceEquals(e.OriginalSource, Card)) return;
+            if (e.ButtonState != MouseButtonState.Pressed) return;
+
+            e.Handled = true;
+            try { DragMove(); }
+            catch (InvalidOperationException) { } // The button was released before WPF could begin the move.
         }
 
         private void CloseButton_Click(object sender, RoutedEventArgs e)

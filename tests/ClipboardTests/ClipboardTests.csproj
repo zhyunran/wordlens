@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <CaptureSourceDir Condition="'$(CaptureSourceDir)' == ''">../../src/WordLens/Core</CaptureSourceDir>
+    <DefineConstants Condition="'$(IsolationOnly)' == 'true'">ISOLATION_ONLY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsolationOnly)' != 'true'">
+    <Compile Include="$(CaptureSourceDir)/ClipboardCompat.cs" Link="ClipboardCompat.cs" />
+    <Compile Include="$(CaptureSourceDir)/ClipboardSnapshot.cs" Link="ClipboardSnapshot.cs" />
+  </ItemGroup>
+</Project>
