@@ -449,7 +449,8 @@ namespace WordLens.UI
 
         private void BtnReset_Click(object sender, RoutedEventArgs e)
         {
-            if (MessageBox.Show(this, "恢复所有设置为默认值？（词典与生词本保留）", "重置设置",
+            if (MessageBox.Show(this, "恢复默认设置并启用登录启动？如果 Windows 启动应用中已关闭 WordLens，此操作也会重新开启。词典与生词本会保留。",
+                    "重置设置",
                     MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             AppSettings defaults = new AppSettings();
             defaults.Dictionaries = _settings.Dictionaries;
@@ -459,12 +460,15 @@ namespace WordLens.UI
             {
                 if (!prop.CanWrite) continue;
                 if (prop.Name == "Dictionaries") continue;
+                if (prop.Name == nameof(AppSettings.Autostart)) continue;
                 try { prop.SetValue(_settings, prop.GetValue(defaults)); } catch { }
             }
+            bool startupRestored = Autostart.SetEnabled(defaults.Autostart);
+            if (startupRestored) _settings.Autostart = defaults.Autostart;
             _settings.Save();
             LoadGeneral();
             _onChanged();
-            ApplyStatus("已恢复默认设置");
+            ApplyStatus(startupRestored ? "已恢复默认设置" : "已恢复其他默认设置。未能启用登录启动。");
         }
 
         private void BtnClose_Click(object sender, RoutedEventArgs e)
