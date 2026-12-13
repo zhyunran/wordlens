@@ -43,6 +43,7 @@ try {
         '/r:System.Core.dll',
         '/r:System.Drawing.dll',
         '/r:System.Windows.Forms.dll',
+        '/r:System.Runtime.Serialization.dll',
         ('/r:' + $compression.FullName),
         ('/r:' + $compressionFs.FullName)
     )
@@ -52,7 +53,8 @@ try {
         "/win32manifest:$PSScriptRoot\installer.manifest",
         "/out:$stubDir\WordLensSetup.exe"
     )
-    & $csc @compilerArgs @refs "$PSScriptRoot\WordLensSetup.cs" $versionSource
+    $registrationSource = Join-Path $repo 'src\WordLens\Core\StartupRegistration.cs'
+    & $csc @compilerArgs @refs "$PSScriptRoot\WordLensSetup.cs" $registrationSource $versionSource
     if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
     $stub = Join-Path $stubDir 'WordLensSetup.exe'
     Write-Host ("Stub: {0:N0} bytes" -f (Get-Item $stub).Length)

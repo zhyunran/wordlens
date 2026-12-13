@@ -47,7 +47,9 @@ namespace WordLens
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
-            bool quietStartup = HasArg(e.Args, Autostart.StartupArgument);
+            bool afterInstall = HasArg(e.Args, StartupRegistration.PostInstallArgument);
+            bool startupArgument = HasArg(e.Args, Autostart.StartupArgument);
+            bool quietStartup = afterInstall || startupArgument;
             AppPaths.EnsureCreated();
             Log.Init();
             DispatcherUnhandledException += (s, args) =>
@@ -67,6 +69,8 @@ namespace WordLens
                     Shutdown(exitCode);
                     return;
                 }
+                string launch = afterInstall ? "installer" : startupArgument ? "startup-argument" : "manual";
+                Log.Info("Starting WordLens tray mode. launch=" + launch + " quietStartup=" + quietStartup);
                 StartTrayMode(e.Args, quietStartup);
             }
             catch (Exception ex)
@@ -113,9 +117,8 @@ namespace WordLens
                 if (HasArg(args, "--autostart-on") || HasArg(args, "--autostart-off"))
                 {
                     bool enable = HasArg(args, "--autostart-on");
-                    bool ok = Autostart.SetEnabled(enable);
-                    _settings.Autostart = enable;
-                    _settings.Save();
+                    bool ok = Autostart.SetEnabled(enable, _settings);
+                    if (!ok) exitCode = 1;
                     WriteCli(outPath, new { ok, autostart = Autostart.IsEnabled(), exe = AppPaths.ExePath });
                     return true;
                 }
@@ -355,16 +358,12 @@ namespace WordLens
             _tray.AutostartToggleRequested += ToggleAutostart;
             _tray.ExitRequested += ExitApp;
             _tray.SetEnabled(_settings.Enabled);
-            _tray.SetAutostart(_settings.Autostart);
 
             _hotkey = new HotkeyManager();
             _hotkey.HotkeyPressed += (s, e) => _controller.LookupSelectionAtCursor();
             _searchHotkey = new HotkeyManager(2578);
             _searchHotkey.HotkeyPressed += (s, e) => ShowSearch();
             ApplyHotkey();
-
-            if (IsInstalledLocation())
-                Autostart.SetEnabled(_settings.Autostart);
 
             if (!_mouse.Start() && !quietStartup)
                 _tray.ShowBalloon("WordLens", "全局鼠标钩子启动失败，请查看日志：" + AppPaths.LogDir);
@@ -472,10 +471,7 @@ namespace WordLens
             try
             {
                 if (_tray != null)
-                {
                     _tray.SetEnabled(_settings.Enabled);
-                    _tray.SetAutostart(_settings.Autostart);
-                }
                 if (!_settings.Enabled && _controller != null) _controller.HidePopup();
                 ApplyHotkey();
             }
@@ -546,11 +542,11 @@ namespace WordLens
 
         private void ToggleAutostart()
         {
-            _settings.Autostart = !_settings.Autostart;
-            Autostart.SetEnabled(_settings.Autostart);
-            _settings.Save();
-            if (_tray != null) _tray.SetAutostart(_settings.Autostart);
-            Log.Info("autostart " + (_settings.Autostart ? "enabled" : "disabled"));
+            bool enable = !Autostart.IsEnabled();
+            if (Autostart.SetEnabled(enable, _settings))
+                Log.Info("autostart " + (enable ? "enabled" : "disabled"));
+            else
+                _tray?.ShowBalloon("WordLens", "未能更改登录启动设置，请检查 Windows 设置中的启动应用。");
         }
 
         private static bool IsInstalledLocation()

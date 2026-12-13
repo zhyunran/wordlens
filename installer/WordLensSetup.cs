@@ -7,8 +7,8 @@
 // Build with:
 //   csc /target:winexe /platform:anycpu /optimize+ /win32icon:... /win32manifest:installer.manifest
 //       /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll
-//       /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll
-//       /out:WordLensSetup.exe WordLensSetup.cs VersionInfo.cs
+//       /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Runtime.Serialization.dll
+//       /out:WordLensSetup.exe WordLensSetup.cs StartupRegistration.cs VersionInfo.cs
 // then append the payload ZIP + footer (see build-installer.ps1).
 //
 // Per-user only: installs into %LOCALAPPDATA%\WordLens, writes HKCU Run, creates
@@ -21,10 +21,13 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using WordLens.Core;
 
 [assembly: AssemblyTitle("WordLens Setup")]
 [assembly: AssemblyProduct("WordLens")]
@@ -499,7 +502,7 @@ namespace WordLensSetup
             {
                 FileName = exe,
                 WorkingDirectory = installDir,
-                Arguments = "--startup",
+                Arguments = StartupRegistration.PostInstallArgument,
                 UseShellExecute = true
             };
             Process.Start(psi);
@@ -554,27 +557,42 @@ namespace WordLensSetup
         {
             try
             {
-                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(
-                    @"Software\Microsoft\Windows\CurrentVersion\Run"))
-                {
-                    if (key != null && (!upgrading || key.GetValue(Program.AppName) != null))
-                        key.SetValue(Program.AppName,
-                            "\"" + Path.Combine(installDir, Program.AppName + ".exe") + "\" --startup");
-                }
+                string exe = Path.Combine(installDir, Program.AppName + ".exe");
+                StartupRegistration.RegisterForInstall(exe, upgrading, upgrading && PreviouslyEnabledAutostart(installDir));
             }
             catch (Exception ex) { Program.Log("Set autostart failed: " + ex.Message); }
         }
 
-        public static void RemoveAutostart()
+        private static bool PreviouslyEnabledAutostart(string installDir)
         {
+            string settings = Path.Combine(installDir, "settings.json");
+            if (!File.Exists(settings)) return false;
             try
             {
-                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(
-                    @"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                var serializer = new DataContractJsonSerializer(typeof(AutostartPreference));
+                using (var stream = File.OpenRead(settings))
                 {
-                    if (key != null) key.DeleteValue(Program.AppName, false);
+                    var preference = serializer.ReadObject(stream) as AutostartPreference;
+                    return preference != null && preference.Enabled == true;
                 }
             }
+            catch (Exception ex)
+            {
+                Program.Log("Existing autostart preference could not be read: " + ex.Message);
+                return false;
+            }
+        }
+
+        [DataContract]
+        private sealed class AutostartPreference
+        {
+            [DataMember(Name = "autostart")]
+            public bool? Enabled { get; set; }
+        }
+
+        public static void RemoveAutostart()
+        {
+            try { StartupRegistration.Remove(); }
             catch { }
         }
 

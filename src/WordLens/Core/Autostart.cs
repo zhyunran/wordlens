@@ -1,51 +1,55 @@
 using System;
-using Microsoft.Win32;
+using System.IO;
 
 namespace WordLens.Core
 {
-    /// <summary>Per-user autostart via HKCU\...\Run (no admin required).</summary>
+    /// <summary>Per-user login startup, managed through explicit user actions.</summary>
     public static class Autostart
     {
-        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string ValueName = "WordLens";
-        public const string StartupArgument = "--startup";
+        public const string StartupArgument = StartupRegistration.StartupArgument;
+        private static string Executable => Path.Combine(AppPaths.ExeDir, "WordLens.exe");
 
-        private static string StartupCommand => "\"" + AppPaths.ExePath + "\" " + StartupArgument;
+        public static bool IsEnabled() => GetState() == StartupState.Enabled;
 
-        public static bool IsEnabled()
+        internal static StartupState GetState()
         {
-            try
+            try { return StartupRegistration.Read(Executable); }
+            catch (Exception ex)
             {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, false))
-                {
-                    if (k == null) return false;
-                    string v = k.GetValue(ValueName) as string;
-                    return string.Equals(v, StartupCommand, StringComparison.OrdinalIgnoreCase);
-                }
+                Log.Error("Autostart state could not be read", ex);
+                return StartupState.Unavailable;
             }
-            catch { return false; }
         }
 
-        public static bool SetEnabled(bool enabled)
+        public static bool SetEnabled(bool enabled) => SetEnabled(enabled, null);
+
+        internal static bool SetEnabled(bool enabled, AppSettings settings)
         {
             try
             {
-                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey, true))
-                {
-                    if (k == null) return false;
-                    string previous = k.GetValue(ValueName) as string;
-                    if (enabled && !string.Equals(previous, StartupCommand, StringComparison.OrdinalIgnoreCase))
-                        k.SetValue(ValueName, StartupCommand, RegistryValueKind.String);
-                    else if (!enabled && previous != null)
-                        k.DeleteValue(ValueName, false);
-                }
-                return true;
+                if (enabled && !File.Exists(Executable)) return false;
+                if (!StartupRegistration.SetEnabled(Executable, enabled)) return false;
             }
             catch (Exception ex)
             {
                 Log.Error("Autostart update failed", ex);
                 return false;
             }
+
+            // Retain the preference in settings files for older WordLens versions.
+            if (settings != null)
+            {
+                settings.Autostart = enabled;
+                settings.Save();
+            }
+            return true;
+        }
+
+        internal static string Describe(StartupState state)
+        {
+            if (state == StartupState.DisabledInWindows) return "Windows 启动应用已禁用 WordLens。";
+            if (state == StartupState.Unavailable) return "无法读取 Windows 的登录启动设置。";
+            return "在当前用户登录 Windows 后，在通知区域静默启动 WordLens。";
         }
     }
 }

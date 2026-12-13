@@ -42,6 +42,7 @@ namespace WordLens.UI
             _onChanged = onChanged;
             DgDicts.ItemsSource = _dictRows;
             Loaded += OnLoaded;
+            Activated += (s, e) => RefreshAutostart();
             Closing += (s, e) => SaveAll();
             WireGeneral();
         }
@@ -82,10 +83,12 @@ namespace WordLens.UI
             ChkAutostart.Click += (s, e) =>
             {
                 if (_loading) return;
-                _settings.Autostart = ChkAutostart.IsChecked == true;
-                Autostart.SetEnabled(_settings.Autostart);
-                _settings.Save();
-                ApplyStatus(_settings.Autostart ? "已设置开机启动" : "已取消开机启动");
+                bool enable = ChkAutostart.IsChecked == true;
+                bool changed = Autostart.SetEnabled(enable, _settings);
+                RefreshAutostart();
+                ApplyStatus(changed
+                    ? (enable ? "已启用登录启动" : "已关闭登录启动")
+                    : "未能更改登录启动设置，请检查 Windows 设置中的启动应用。");
             };
             SldDelay.ValueChanged += (s, e) =>
             {
@@ -108,6 +111,13 @@ namespace WordLens.UI
             };
         }
 
+        private void RefreshAutostart()
+        {
+            StartupState state = Autostart.GetState();
+            ChkAutostart.IsChecked = state == StartupState.Enabled;
+            ChkAutostart.ToolTip = Autostart.Describe(state);
+        }
+
         private void LoadGeneral()
         {
             _loading = true;
@@ -119,7 +129,7 @@ namespace WordLens.UI
                 ChkShowTags.IsChecked = _settings.ShowTags;
                 ChkCloseOutside.IsChecked = _settings.CloseOnOutsideClick;
                 ChkHistory.IsChecked = _settings.HistoryEnabled;
-                ChkAutostart.IsChecked = _settings.Autostart;
+                RefreshAutostart();
                 SldDelay.Value = Math.Max(SldDelay.Minimum, Math.Min(SldDelay.Maximum, _settings.LookupDelayMs));
                 SldTimeout.Value = Math.Max(SldTimeout.Minimum, Math.Min(SldTimeout.Maximum, _settings.CloseTimeoutSec));
                 TxtDelay.Text = ((int)SldDelay.Value) + " ms";
@@ -147,12 +157,10 @@ namespace WordLens.UI
                 _settings.ShowTags = ChkShowTags.IsChecked == true;
                 _settings.CloseOnOutsideClick = ChkCloseOutside.IsChecked == true;
                 _settings.HistoryEnabled = ChkHistory.IsChecked == true;
-                _settings.Autostart = ChkAutostart.IsChecked == true;
                 _settings.LookupDelayMs = (int)SldDelay.Value;
                 _settings.CloseTimeoutSec = (int)SldTimeout.Value;
                 if (int.TryParse(TxtMaxChars.Text.Trim(), out int v)) _settings.MaxSelectionChars = v;
                 _settings.Save();
-                Task.Run(() => Autostart.SetEnabled(_settings.Autostart));
                 _onChanged();
             }
             catch (Exception ex) { Log.Error("Save settings failed", ex); }

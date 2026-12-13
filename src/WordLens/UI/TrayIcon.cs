@@ -39,8 +39,14 @@ namespace WordLens.UI
             var wordbookItem = new ToolStripMenuItem("生词本…");
             wordbookItem.Click += (s, e) => WordbookRequested?.Invoke();
 
-            _autostartItem = new ToolStripMenuItem("开机自动启动") { Checked = settings.Autostart, CheckOnClick = false };
+            _autostartItem = new ToolStripMenuItem("登录 Windows 时自动启动") { CheckOnClick = false };
             _autostartItem.Click += (s, e) => AutostartToggleRequested?.Invoke();
+            menu.Opening += (s, e) =>
+            {
+                StartupState state = Autostart.GetState();
+                SetAutostart(state == StartupState.Enabled);
+                _autostartItem.ToolTipText = Autostart.Describe(state);
+            };
 
             var aboutItem = new ToolStripMenuItem("关于 WordLens…");
             aboutItem.Click += (s, e) => SettingsRequested?.Invoke();
