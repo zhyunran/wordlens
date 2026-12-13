@@ -27,3 +27,33 @@ jobs:
         if: success() || failure()
         shell: pwsh
         run: ./tests/SelectionCaptureTests/first-gesture.ps1 -AppExe ./src/WordLens/bin/Release/net8.0-windows/win-x64/WordLens.exe
+  startup:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Exercise Windows startup settings and silent launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'wordlens-fixture'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          [IO.File]::WriteAllText((Join-Path $fixture 'en.csv'), "word,translation`ntelescope,望远镜`n")
+          [IO.File]::WriteAllText((Join-Path $fixture 'zh.csv'), "word,translation`n冰川,glacier`n")
+          dotnet publish src/WordLens/WordLens.csproj -c Release -r win-x64 --self-contained true -o "$fixture/app"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:WORDLENS_HOME = Join-Path $fixture 'dict-profile'
+          foreach ($lang in 'en','zh') {
+            $json = Join-Path $fixture "$lang.json"
+            $proc = Start-Process "$fixture/app/WordLens.exe" -ArgumentList ('--import "{0}" --out "{1}"' -f "$fixture/$lang.csv",$json) -Wait -PassThru -WindowStyle Hidden
+            $result = Get-Content -Raw -Encoding UTF8 -LiteralPath $json | ConvertFrom-Json
+            if ($proc.ExitCode -ne 0 -or !$result.ok) { throw 'Failed to create fixture dictionary' }
+            Copy-Item -LiteralPath $result.DbPath -Destination "$fixture/builtin-$lang.wlcdb"
+          }
+          Remove-Item Env:WORDLENS_HOME
+          ./installer/build-installer.ps1 -PublishDir "$fixture/app" -DataDir $fixture -OutDir "$fixture/setup"
+          $setup = Get-ChildItem "$fixture/setup" -Filter 'WordLens-*-Setup.exe'
+          ./tests/StartupTests/installer-smoke.ps1 -Installer $setup.FullName

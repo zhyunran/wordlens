@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.5 (2026-12-13)
+
+### 中文
+
+- 完善登录 Windows 时的自动启动。托盘和设置显示 Windows 启动项的状态，操作失败时会提示。
+- 覆盖升级会保留主动关闭自启的选择。已开启自启但登记丢失时，安装器可以补回。登录后仍直接进入托盘。
+- 仓库首页和下载页新增实际查词示例，并补齐自定义词典的导入步骤和文件要求。
+
+### English
+
+- Report the effective Windows startup state in the tray and settings, including failed changes.
+- Respect startup opt-outs across upgrades and restore missing registration for users who opted in. Login still starts WordLens quietly in the tray.
+- Add lookup examples and dictionary-import instructions to the Chinese user guide.
+
 ## 1.0.4 (2026-12-03)
 
 ### 中文
